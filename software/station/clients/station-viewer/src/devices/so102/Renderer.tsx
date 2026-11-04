@@ -5,6 +5,7 @@ import type {
   St3215RobotRendererProps,
 } from '@/st3215/robot-rendering/types';
 import {
+  resolveSo102IsLeader,
   resolveSo102JointNames,
   resolveSo102JointValue,
   resolveSo102MotorMaterialIndex,
@@ -15,8 +16,9 @@ import {
 
 const SO102DeviceRenderer = forwardRef<BaseRobotRendererRef, St3215RobotRendererProps>(
   function SO102DeviceRenderer({ busSerialNumber, bus, role }, ref) {
-    // The host resolves the role from the bus voltage (5 V leader, 12 V follower).
-    const leader = role === 'leader';
+    // The host resolves the role from the bus voltage (5 V leader, 12 V
+    // follower); that wins over the servo-model check.
+    const leader = resolveSo102IsLeader(bus, role === 'leader');
     return (
       <BaseRobotRenderer
         ref={ref}
