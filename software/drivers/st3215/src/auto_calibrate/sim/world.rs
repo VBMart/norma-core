@@ -1,0 +1,622 @@
+//! Physics and servo model of the simulated ElRobot arm. See `sim/mod.rs` for
+//! the list of what is modelled and what is not.
+
+use crate::auto_calibrate::elrobot_model::*;
+use crate::protocol::{EepromRegister, RamRegister};
+use crate::st3215_proto::TxEnvelope;
+
+pub const REG_LEN: usize = 0x47;
+pub const PHYSICS_DT: f64 = 0.0005;
+const GRAVITY: f64 = 9.81;
+const STOP_STIFFNESS: f64 = 1200.0; // N*m/rad
+const CONTACT_STIFFNESS: f64 = 15_000.0; // N/m
+const CONTACT_DAMPING: f64 = 40.0; // N*s/m
+/// Duty reaches 100 % at this position error (steps) with P coefficient 16.
+const FULL_DUTY_ERROR_AT_P16: f64 = 50.0;
+const CURRENT_UNIT_A: f64 = 0.0065;
+
+/// Fall detection: a pitch joint that moves with gravity faster than this ...
+const FALL_SPEED: f64 = 0.25; // rad/s
+/// ... for more than this angle, while its motor is off or saturated against the motion.
+const FALL_ANGLE: f64 = 0.25; // rad
+const PITCH_JOINTS: [usize; 4] = [1, 2, 3, 5];
+
+
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    /// Uniform in [0, 1).
+    pub fn uniform(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    pub fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.uniform()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SupplyProfile {
+    pub name: &'static str,
+    pub variant: ArmVariant,
+    pub voltage: f64,
+    /// Stall torque at the output shaft with 100 % duty (N*m).
+    pub stall_torque: f64,
+    /// No-load speed at 100 % duty (rad/s).
+    pub no_load_speed: f64,
+    /// Gearbox Coulomb friction at the output (N*m).
+    pub friction: f64,
+    /// Rotor inertia seen at the output (kg*m^2).
+    pub rotor_inertia: f64,
+    pub stall_current: f64,
+}
+
+/// Follower 12 V 1:345, and the four leader combinations. The leader numbers are the owner's
+/// rough estimates (torque scales with gear ratio and voltage); friction and rotor inertia are
+/// scaled with the gear ratio (friction ~ ratio, inertia ~ ratio^2).
+pub fn supply_profiles() -> Vec<SupplyProfile> {
+    let leader = |name, voltage: f64, ratio: f64, stall_torque| SupplyProfile {
+        name,
+        variant: ArmVariant::Leader,
+        voltage,
+        stall_torque,
+        no_load_speed: 4.71 * (345.0 / ratio) * (voltage / 7.4),
+        friction: 0.12 * ratio / 345.0,
+        rotor_inertia: 0.02 * (ratio / 345.0) * (ratio / 345.0),
+        stall_current: 2.4 * voltage / 7.4,
+    };
+    vec![
+        SupplyProfile {
+            name: "follower 12V 1:345",
+            variant: ArmVariant::Follower,
+            voltage: 12.0,
+            stall_torque: 2.94,
+            no_load_speed: 4.71,
+            friction: 0.12,
+            rotor_inertia: 0.02,
+            stall_current: 2.7,
+        },
+        leader("leader 7V 1:191", 7.0, 191.0, 1.0),
+        leader("leader 7V 1:147", 7.0, 147.0, 0.8),
+        leader("leader 5V 1:191", 5.0, 191.0, 0.7),
+        leader("leader 5V 1:147", 5.0, 147.0, 0.55),
+    ]
+}
+
+#[derive(Clone)]
+pub struct Servo {
+    pub reg: [u8; REG_LEN],
+    /// Raw encoder value at the joint's lower limit (the unknown horn mounting angle).
+    pub horn: f64,
+    /// Profile set-point in displayed steps, and its speed.
+    sp: f64,
+    sp_vel: f64,
+    /// Commanded duty, -1..1, positive pushes towards larger encoder values.
+    pub duty: f64,
+    pending: Option<(usize, Vec<u8>)>,
+    overload_time: f64,
+    overcurrent_time: f64,
+    overload_tripped: bool,
+    pub status: u8,
+    current_a: f64,
+    pub offset_writes: u32,
+    pub eeprom_writes: u32,
+}
+
+fn rd16(reg: &[u8], addr: u8) -> u16 {
+    u16::from_le_bytes([reg[addr as usize], reg[addr as usize + 1]])
+}
+fn wr16(reg: &mut [u8], addr: u8, v: u16) {
+    reg[addr as usize..addr as usize + 2].copy_from_slice(&v.to_le_bytes());
+}
+
+impl Servo {
+    fn new(horn: f64) -> Self {
+        let mut s = Self {
+            reg: [0; REG_LEN],
+            horn,
+            sp: 0.0,
+            sp_vel: 0.0,
+            duty: 0.0,
+            pending: None,
+            overload_time: 0.0,
+            overcurrent_time: 0.0,
+            overload_tripped: false,
+            status: 0,
+            current_a: 0.0,
+            offset_writes: 0,
+            eeprom_writes: 0,
+        };
+        s.factory_reset();
+        s
+    }
+
+    /// Feetech factory values (as far as the calibration code cares). Keeps the ID.
+    fn factory_reset(&mut self) {
+        let r = &mut self.reg;
+        wr16(r, EepromRegister::ModelNumber.address(), 777);
+        wr16(r, EepromRegister::MinAngleLimit.address(), 0);
+        wr16(r, EepromRegister::MaxAngleLimit.address(), 4095);
+        wr16(r, EepromRegister::MaxTorque.address(), 1000);
+        r[EepromRegister::PCoef.address() as usize] = 32;
+        r[EepromRegister::DCoef.address() as usize] = 32;
+        r[EepromRegister::ICoef.address() as usize] = 0;
+        wr16(r, EepromRegister::ProtectionCurrent.address(), 500);
+        wr16(r, EepromRegister::Offset.address(), 0);
+        r[EepromRegister::Mode.address() as usize] = 0;
+        r[EepromRegister::ProtectionTorque.address() as usize] = 20;
+        r[EepromRegister::ProtectionTime.address() as usize] = 200;
+        r[EepromRegister::OverloadTorque.address() as usize] = 80;
+        r[EepromRegister::OverCurrentProtectionTime.address() as usize] = 200;
+        r[RamRegister::TorqueEnable.address() as usize] = 0;
+        r[RamRegister::Acc.address() as usize] = 0;
+        wr16(r, RamRegister::GoalSpeed.address(), 0);
+        wr16(r, RamRegister::TorqueLimit.address(), 1000);
+        r[RamRegister::Lock.address() as usize] = 1;
+        self.clear_protection();
+    }
+
+    /// What `port.rs::freeze_calibration` leaves in a calibrated motor.
+    pub fn apply_frozen_config(&mut self) {
+        use crate::presets::*;
+        let r = &mut self.reg;
+        r[EepromRegister::PCoef.address() as usize] = ELROBOT_PID.p;
+        r[EepromRegister::ICoef.address() as usize] = ELROBOT_PID.i;
+        r[EepromRegister::DCoef.address() as usize] = ELROBOT_PID.d;
+        wr16(r, EepromRegister::MaxTorque.address(), DEFAULT_MAX_TORQUE);
+        wr16(r, EepromRegister::ProtectionCurrent.address(), DEFAULT_PROTECTION_CURRENT);
+        r[EepromRegister::OverloadTorque.address() as usize] = DEFAULT_OVERLOAD_TORQUE;
+        r[RamRegister::Acc.address() as usize] = DEFAULT_ACCEL;
+        wr16(r, RamRegister::TorqueLimit.address(), DEFAULT_MAX_TORQUE);
+    }
+
+    fn clear_protection(&mut self) {
+        self.overload_time = 0.0;
+        self.overcurrent_time = 0.0;
+        self.overload_tripped = false;
+        self.status = 0;
+    }
+
+    pub fn offset(&self) -> f64 {
+        rd16(&self.reg, EepromRegister::Offset.address()) as i16 as f64
+    }
+    pub fn torque_on(&self) -> bool {
+        self.reg[RamRegister::TorqueEnable.address() as usize] != 0
+    }
+    fn torque_limit(&self) -> f64 {
+        let mut lim = (rd16(&self.reg, RamRegister::TorqueLimit.address()) as f64 / 1000.0).clamp(0.0, 1.0);
+        if self.overload_tripped {
+            lim = lim.min(self.reg[EepromRegister::ProtectionTorque.address() as usize] as f64 / 100.0);
+        }
+        lim
+    }
+    pub fn saturated(&self) -> bool {
+        self.torque_on() && self.duty.abs() >= self.torque_limit() - 1e-9
+    }
+
+    /// Applies a register write. `displayed` is the present position in the frame *after* the
+    /// write (the caller recomputes it when the offset changes).
+    fn write(&mut self, addr: usize, data: &[u8], displayed_before: f64, restart_profile_on_offset: bool) {
+        if addr + data.len() > REG_LEN {
+            return;
+        }
+        let old_offset = self.offset();
+        let was_on = self.torque_on();
+        self.reg[addr..addr + data.len()].copy_from_slice(data);
+        if addr < RamRegister::TorqueEnable.address() as usize {
+            self.eeprom_writes += 1;
+        }
+        let off_addr = EepromRegister::Offset.address() as usize;
+        if addr <= off_addr + 1 && addr + data.len() > off_addr {
+            self.offset_writes += 1;
+            let new_offset = self.offset();
+            if new_offset != old_offset && restart_profile_on_offset {
+                // The trajectory generator restarts from the (re-labelled) present position and
+                // heads for the unchanged goal number at the goal speed.
+                self.sp = (displayed_before + old_offset - new_offset).rem_euclid(TICKS_PER_REV);
+                self.sp_vel = 0.0;
+            }
+        }
+        let te = RamRegister::TorqueEnable.address() as usize;
+        let goal = RamRegister::GoalPosition.address() as usize;
+        if addr <= goal + 1 && addr + data.len() > goal && !self.torque_on() {
+            // Writing a goal position switches the torque on (the old script relies on it).
+            self.reg[te] = 1;
+        }
+        if (addr <= te && addr + data.len() > te) || (!was_on && self.torque_on()) {
+            if self.torque_on() {
+                if !was_on {
+                    self.sp = displayed_before;
+                    self.sp_vel = 0.0;
+                }
+                self.clear_protection();
+            } else {
+                // Torque off: the goal register keeps its value. Switching the torque back on
+                // makes the motor go to that (possibly stale) goal.
+                self.duty = 0.0;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Metrics {
+    pub max_table_force: f64,
+    /// Time of the largest table force.
+    pub max_table_at: f64,
+    pub max_self_force: f64,
+    pub max_stop_torque: f64,
+    /// (motor id, time) of that largest stop torque.
+    pub max_stop_at: (u8, f64),
+    /// (motor id, time) of the first detected fall.
+    pub fell: Option<(u8, f64)>,
+}
+
+pub struct World {
+    pub model: ArmModel,
+    pub profile: SupplyProfile,
+    pub q: [f64; JOINTS],
+    pub qd: [f64; JOINTS],
+    pub servos: Vec<Servo>,
+    pub t: f64,
+    pub rng: Rng,
+    pub metrics: Metrics,
+    pub phase: String,
+    pub frozen_arcs: Option<Vec<(u32, u32, u32)>>,
+    /// false = pessimistic firmware model: an Offset write does not restart the trajectory, the
+    /// set-point number stays and the motor is pulled to it with full (limited) torque.
+    pub offset_write_restarts_profile: bool,
+    fall_angle: [f64; JOINTS],
+    friction: [f64; JOINTS],
+}
+
+impl World {
+    pub fn new(profile: SupplyProfile, seed: u64) -> Self {
+        let mut rng = Rng(seed);
+        let model = ArmModel::new(profile.variant);
+        let servos = (0..JOINTS).map(|_| Servo::new(rng.range(0.0, TICKS_PER_REV))).collect();
+        let friction = [profile.friction; JOINTS];
+        let mut w = Self {
+            model,
+            profile,
+            q: [0.0; JOINTS],
+            qd: [0.0; JOINTS],
+            servos,
+            t: 0.0,
+            rng,
+            metrics: Metrics::default(),
+            phase: String::new(),
+            frozen_arcs: None,
+            offset_write_restarts_profile: true,
+            fall_angle: [0.0; JOINTS],
+            friction,
+        };
+        for i in 0..JOINTS {
+            w.servos[i].reg[EepromRegister::ID.address() as usize] = i as u8 + 1;
+            w.friction[i] *= w.rng.range(0.7, 1.3);
+        }
+        w
+    }
+
+    pub fn raw(&self, i: usize) -> f64 {
+        let jd = &self.model.joints[i];
+        (self.servos[i].horn + jd.enc_dir * (self.q[i] - jd.lower) * TICKS_PER_RAD).rem_euclid(TICKS_PER_REV)
+    }
+
+    pub fn displayed(&self, i: usize) -> f64 {
+        (self.raw(i) - self.servos[i].offset()).rem_euclid(TICKS_PER_REV)
+    }
+
+    /// True hard-stop arc of motor `i` in raw encoder steps: (min, max).
+    pub fn true_arc(&self, i: usize) -> (f64, f64) {
+        let jd = &self.model.joints[i];
+        let at_lower = self.servos[i].horn;
+        let at_upper = (self.servos[i].horn + jd.enc_dir * jd.span_ticks()).rem_euclid(TICKS_PER_REV);
+        if jd.enc_dir > 0.0 {
+            (at_lower, at_upper)
+        } else {
+            (at_upper, at_lower)
+        }
+    }
+
+    pub fn set_phase(&mut self, phase: &str) {
+        self.phase = phase.to_string();
+    }
+
+    pub fn advance(&mut self, duration: f64) {
+        let steps = (duration / PHYSICS_DT).round() as usize;
+        for _ in 0..steps {
+            self.step(PHYSICS_DT);
+        }
+    }
+
+    fn step(&mut self, dt: f64) {
+        let frames = self.model.fk(&self.q);
+        let mut tau = [0.0; JOINTS];
+        let mut inertia = [self.profile.rotor_inertia + 2e-4; JOINTS];
+
+        // Gravity and a simple diagonal link inertia.
+        for b in 1..=JOINTS {
+            let body = &self.model.bodies[b];
+            let com = self.model.point(&frames, b, body.com);
+            let weight = [0.0, 0.0, -body.mass * GRAVITY];
+            for i in 0..b {
+                let r = sub(com, frames.origin[i + 1]);
+                tau[i] += dot(frames.axis[i], cross(r, weight));
+                let perp = cross(frames.axis[i], r);
+                inertia[i] += body.mass * dot(perp, perp);
+            }
+        }
+        let tau_gravity = tau;
+
+        // Table and self contact: penalty springs along the contact normal, no friction.
+        let qd = self.qd;
+        let point_velocity = |body: usize, p: V3| -> V3 {
+            let mut v = [0.0; 3];
+            for i in 0..body {
+                v = add(v, scale(cross(frames.axis[i], sub(p, frames.origin[i + 1])), qd[i]));
+            }
+            v
+        };
+        let mut max_table: f64 = 0.0;
+        let mut max_self: f64 = 0.0;
+        self.model.for_each_proximity(&frames, 0.0, |p| {
+            let va = point_velocity(p.body_a, p.point_a);
+            let vb = p.body_b.map(|b| point_velocity(b, p.point_b)).unwrap_or([0.0; 3]);
+            let vn = dot(sub(va, vb), p.normal);
+            let force = (CONTACT_STIFFNESS * (-p.gap) - CONTACT_DAMPING * vn).max(0.0);
+            let f = scale(p.normal, force);
+            for i in 0..p.body_a {
+                tau[i] += dot(frames.axis[i], cross(sub(p.point_a, frames.origin[i + 1]), f));
+            }
+            match p.body_b {
+                Some(b) => {
+                    for i in 0..b {
+                        tau[i] -= dot(frames.axis[i], cross(sub(p.point_b, frames.origin[i + 1]), f));
+                    }
+                    max_self = max_self.max(force);
+                }
+                None => max_table = max_table.max(force),
+            }
+        });
+        if max_table > self.metrics.max_table_force {
+            self.metrics.max_table_at = self.t;
+        }
+        self.metrics.max_table_force = self.metrics.max_table_force.max(max_table);
+        self.metrics.max_self_force = self.metrics.max_self_force.max(max_self);
+
+        // Hard stops.
+        for i in 0..JOINTS {
+            let jd = &self.model.joints[i];
+            let over = if self.q[i] > jd.upper {
+                self.q[i] - jd.upper
+            } else if self.q[i] < jd.lower {
+                self.q[i] - jd.lower
+            } else {
+                0.0
+            };
+            if over != 0.0 {
+                let spring = -STOP_STIFFNESS * over;
+                let damping = -(STOP_STIFFNESS * inertia[i]).sqrt() * self.qd[i];
+                tau[i] += spring + damping;
+                if spring.abs() > self.metrics.max_stop_torque {
+                    self.metrics.max_stop_torque = spring.abs();
+                    self.metrics.max_stop_at = (i as u8 + 1, self.t);
+                }
+            }
+        }
+
+        // Servos.
+        for i in 0..JOINTS {
+            let jd = self.model.joints[i];
+            let displayed = self.displayed(i);
+            let enc_speed = jd.enc_dir * self.qd[i]; // rad/s in encoder direction
+            let profile = &self.profile;
+            let s = &mut self.servos[i];
+            let mut motor = 0.0;
+            if s.torque_on() {
+                let goal = rd16(&s.reg, RamRegister::GoalPosition.address()).min(4095) as f64;
+                let speed_reg = rd16(&s.reg, RamRegister::GoalSpeed.address()) & 0x7FFF;
+                let vmax = if speed_reg == 0 { profile.no_load_speed * TICKS_PER_RAD } else { speed_reg as f64 };
+                let acc_reg = s.reg[RamRegister::Acc.address() as usize];
+                let amax = if acc_reg == 0 { 1e6 } else { acc_reg as f64 * 100.0 };
+                let dist = goal - s.sp;
+                let v_des = dist.signum() * vmax.min((2.0 * amax * dist.abs()).sqrt());
+                s.sp_vel += (v_des - s.sp_vel).clamp(-amax * dt, amax * dt);
+                let step = s.sp_vel * dt;
+                if step.abs() >= dist.abs() && step * dist >= 0.0 {
+                    s.sp = goal;
+                    s.sp_vel = 0.0;
+                } else {
+                    s.sp += step;
+                }
+                let kp = s.reg[EepromRegister::PCoef.address() as usize] as f64 / 16.0 / FULL_DUTY_ERROR_AT_P16;
+                let lim = s.torque_limit();
+                s.duty = (kp * (s.sp - displayed)).clamp(-lim, lim);
+                let enc_torque = profile.stall_torque * (s.duty - enc_speed / profile.no_load_speed);
+                motor = jd.enc_dir * enc_torque;
+                s.current_a = (enc_torque.abs() / profile.stall_torque) * profile.stall_current;
+
+                // Protections.
+                let overload_at = s.reg[EepromRegister::OverloadTorque.address() as usize] as f64 / 100.0;
+                if overload_at > 0.0 && s.duty.abs() >= overload_at && !s.overload_tripped {
+                    s.overload_time += dt;
+                    if s.overload_time >= s.reg[EepromRegister::ProtectionTime.address() as usize] as f64 * 0.01 {
+                        s.overload_tripped = true;
+                        s.status |= 1 << 5;
+                    }
+                } else {
+                    s.overload_time = 0.0;
+                }
+                let current_limit = rd16(&s.reg, EepromRegister::ProtectionCurrent.address()) as f64 * CURRENT_UNIT_A;
+                if s.current_a > current_limit {
+                    s.overcurrent_time += dt;
+                    if s.overcurrent_time
+                        >= s.reg[EepromRegister::OverCurrentProtectionTime.address() as usize] as f64 * 0.01
+                    {
+                        s.reg[RamRegister::TorqueEnable.address() as usize] = 0;
+                        s.status |= 1 << 3;
+                        s.duty = 0.0;
+                        motor = 0.0;
+                    }
+                } else {
+                    s.overcurrent_time = 0.0;
+                }
+            } else {
+                s.duty = 0.0;
+                s.current_a = 0.0;
+                s.sp = displayed;
+                s.sp_vel = 0.0;
+            }
+            tau[i] += motor;
+        }
+
+        // Integrate with Coulomb friction (never reverses the motion within a step).
+        for i in 0..JOINTS {
+            let v_free = self.qd[i] + dt * tau[i] / inertia[i];
+            let needed = -v_free * inertia[i] / dt;
+            let fr = needed.clamp(-self.friction[i], self.friction[i]);
+            self.qd[i] = v_free + dt * fr / inertia[i];
+            self.q[i] += dt * self.qd[i];
+        }
+
+        // Fall detection.
+        for &i in &PITCH_JOINTS {
+            let s = &self.servos[i];
+            let enc_speed = self.model.joints[i].enc_dir * self.qd[i];
+            let powerless = !s.torque_on() || (s.saturated() && s.duty * enc_speed < 0.0);
+            let with_gravity = self.qd[i] * tau_gravity[i] > 0.0;
+            if powerless && with_gravity && self.qd[i].abs() > FALL_SPEED {
+                self.fall_angle[i] += self.qd[i].abs() * dt;
+                if self.fall_angle[i] > FALL_ANGLE && self.metrics.fell.is_none() {
+                    self.metrics.fell = Some((i as u8 + 1, self.t));
+                }
+            } else {
+                self.fall_angle[i] = 0.0;
+            }
+        }
+
+        self.t += dt;
+    }
+
+    /// Refreshes the read-only registers of motor `i` (what a bus read returns).
+    pub fn sample_registers(&mut self, i: usize) {
+        let displayed = self.displayed(i);
+        let enc_speed = self.model.joints[i].enc_dir * self.qd[i] * TICKS_PER_RAD;
+        let pos_noise = self.rng.range(-0.7, 0.7);
+        let load_noise = self.rng.range(-8.0, 8.0);
+        let speed_noise = self.rng.range(-2.0, 2.0);
+        let voltage = self.profile.voltage * 10.0 + self.rng.range(-0.9, 0.9);
+        let s = &mut self.servos[i];
+        let pos = ((displayed + pos_noise).round().rem_euclid(TICKS_PER_REV)) as u16;
+        wr16(&mut s.reg, RamRegister::PresentPosition.address(), pos);
+        let speed = (enc_speed + speed_noise).round();
+        let speed_reg = (speed.abs().min(32767.0) as u16) | if speed < 0.0 { 0x8000 } else { 0 };
+        wr16(&mut s.reg, RamRegister::PresentSpeed.address(), speed_reg);
+        let load = if s.torque_on() { (s.duty * 1000.0 + load_noise).round() } else { 0.0 };
+        let load_reg = (load.abs().min(1000.0) as u16) | if load < 0.0 { 0x400 } else { 0 };
+        wr16(&mut s.reg, RamRegister::PresentLoad.address(), load_reg);
+        s.reg[RamRegister::PresentVoltage.address() as usize] = voltage.round() as u8;
+        s.reg[RamRegister::PresentTemperature.address() as usize] = 30;
+        s.reg[RamRegister::Status.address() as usize] = s.status;
+        s.reg[RamRegister::Moving.address() as usize] = (speed.abs() > 3.0) as u8;
+        wr16(&mut s.reg, RamRegister::PresentCurrent.address(), (s.current_a / CURRENT_UNIT_A).round() as u16);
+    }
+
+    fn write_reg(&mut self, motor_id: u32, addr: u32, data: &[u8]) {
+        if !(1..=JOINTS as u32).contains(&motor_id) {
+            return;
+        }
+        let i = motor_id as usize - 1;
+        let displayed = self.displayed(i);
+        let restart = self.offset_write_restarts_profile;
+        self.servos[i].write(addr as usize, data, displayed, restart);
+    }
+
+    /// Executes one bus command. Returns the motor ids whose `last_command` must be updated.
+    pub fn apply_command(&mut self, cmd: &TxEnvelope) -> Vec<u32> {
+        if let Some(w) = &cmd.write {
+            self.write_reg(w.motor_id, w.address, &w.value);
+            vec![w.motor_id]
+        } else if let Some(w) = &cmd.reg_write {
+            if (1..=JOINTS as u32).contains(&w.motor_id) {
+                self.servos[w.motor_id as usize - 1].pending = Some((w.address as usize, w.value.to_vec()));
+            }
+            vec![w.motor_id]
+        } else if let Some(a) = &cmd.action {
+            if (1..=JOINTS as u32).contains(&a.motor_id) {
+                if let Some((addr, data)) = self.servos[a.motor_id as usize - 1].pending.take() {
+                    self.write_reg(a.motor_id, addr as u32, &data);
+                }
+            }
+            vec![a.motor_id]
+        } else if let Some(sw) = &cmd.sync_write {
+            for m in &sw.motors {
+                self.write_reg(m.motor_id, sw.address, &m.value);
+            }
+            sw.motors.iter().map(|m| m.motor_id).collect()
+        } else if let Some(r) = &cmd.reset {
+            if (1..=JOINTS as u32).contains(&r.motor_id) {
+                let i = r.motor_id as usize - 1;
+                self.servos[i].factory_reset();
+                let present = self.displayed(i).round() as u16 & 0x0FFF;
+                self.poke16(i, RamRegister::GoalPosition.address(), present);
+            }
+            vec![r.motor_id]
+        } else if let Some(f) = &cmd.freeze_calibration {
+            // Same effect as port.rs: factory reset (torque off), then the standard settings
+            // and the offset that centres the arc.
+            self.frozen_arcs = Some(f.arcs.iter().map(|a| (a.motor_id, a.min_angle, a.max_angle)).collect());
+            for arc in &f.arcs {
+                if (1..=JOINTS as u32).contains(&arc.motor_id) {
+                    let s = &mut self.servos[arc.motor_id as usize - 1];
+                    s.factory_reset();
+                    s.apply_frozen_config();
+                    let mut correction = arc.midpoint as i32 - 2048;
+                    if correction > 2047 {
+                        correction -= 4096;
+                    }
+                    wr16(&mut s.reg, EepromRegister::Offset.address(), correction.clamp(-2047, 2047) as i16 as u16);
+                }
+            }
+            Vec::new()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Smallest gap to the table / itself in the current pose (m).
+    pub fn clearance(&self) -> f64 {
+        self.model.clearance(&self.q)
+    }
+
+    pub fn reset_metrics(&mut self) {
+        self.metrics = Metrics::default();
+        self.fall_angle = [0.0; JOINTS];
+        for s in &mut self.servos {
+            s.offset_writes = 0;
+            s.eeprom_writes = 0;
+        }
+    }
+
+    /// Direct register poke for test setup (no write counters, no side effects).
+    pub fn poke16(&mut self, i: usize, addr: u8, v: u16) {
+        wr16(&mut self.servos[i].reg, addr, v);
+    }
+
+    /// Test setup: torque on, holding the present position.
+    pub fn hold_here(&mut self, i: usize) {
+        let d = self.displayed(i);
+        let s = &mut self.servos[i];
+        wr16(&mut s.reg, RamRegister::GoalPosition.address(), d.round() as u16);
+        s.sp = d;
+        s.sp_vel = 0.0;
+        s.reg[RamRegister::TorqueEnable.address() as usize] = 1;
+    }
+}

@@ -1,4 +1,5 @@
 /// ElRobot-specific auto-calibration using the generic ST3215Calibrator
+use super::bus::CalibrationBus;
 use super::calibrator::ST3215Calibrator;
 use crate::protocol::EepromRegister;
 use crate::st3215_proto::InferenceState;
@@ -67,9 +68,9 @@ pub async fn auto_calibrate(
     Ok(stop_requested)
 }
 
-async fn run_elrobot_calibration(
+pub(super) async fn run_elrobot_calibration(
     target_bus_serial: String,
-    comm: Arc<ST3215BusCommunicator>,
+    comm: Arc<dyn CalibrationBus>,
     inference_rx: watch::Receiver<InferenceState>,
     stop_requested: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
