@@ -1,0 +1,1922 @@
+//! ElRobot auto-calibration that can start from any pose.
+//!
+//! The old script (`elrobot.rs`) replays fixed moves and only works from one
+//! folded start pose. This one finds out where the arm is and never assumes a
+//! start pose. Nobody has to touch the arm: every stop is found by the motors,
+//! or the run ends with a clear error.
+//!
+//! 1. Hold: motors without torque (or straining, or tripped) are restarted at
+//!    their present position, motors that hold comfortably keep their goal.
+//!    Nothing drops. The supply voltage picks the torque table (12 V follower
+//!    or 5-7 V leader).
+//! 2. Gripper (motor 8): both stops. It is free in any pose. On a leader it is
+//!    also the strength test: its speed at two torque limits gives the no-load
+//!    speed, and with the supply voltage the gear ratio and stall torque of
+//!    this motor type. If the shoulder (motor 2) would be too weak, the run
+//!    stops here - before anything heavy has moved - with a message like
+//!    "Motor 2 too weak at this supply (5.0 V) ...; calibrate at 7 V". The stop
+//!    positions do not depend on the voltage, so that result is valid at 5 V.
+//! 3. Stand up: motors 4, 3, 2 are moved "uphill" (against gravity) until the
+//!    holding load is about zero. Gravity is measured with a small wiggle so
+//!    gearbox friction cancels. The light end goes first, so the shoulder
+//!    lifts a folded arm. The result is a compact, upright arm with the
+//!    forearm pointing up - far from the table - and a plumb-line reference
+//!    for the pitch angles.
+//! 4. Wrist (7, 5, 6): full sweeps to both stops; they are free up there.
+//! 5. Motor 4: nearest stop from "forearm up". Motor 3: back stop while motor
+//!    4 keeps the forearm up. From then on all pitch angles are known. The
+//!    remaining stops (4, 3, 2) are approached along "balance tables"
+//!    (`elrobot_model.rs`): for every angle of the moving motor the other two
+//!    pitch motors take the pose with the smallest gravity load that is clear
+//!    of the table and of the arm itself. So the heavy stops of the shoulder
+//!    are reached with the arm folded as far as it goes, and the way back up
+//!    needs the least torque. Planned moves between poses are checked with
+//!    forward kinematics before they are made.
+//! 6. Motor 1, a second look at the wrist pitch stops in the known-clear
+//!    upright pose, then the same folded rest pose the old script ends in,
+//!    then the usual FreezeCalibration command (same format as before).
+//!
+//! Every measured range is compared with the span expected from the URDF
+//! limits. A short range is never accepted: the torque limit is raised once,
+//! and if the joint still cannot finish, the run ends with an error. The same
+//! goes for a range that is too long, a motor that gives way during a
+//! measurement and an arm that cannot be balanced.
+//!
+//! The EEPROM Offset is written only when a position would come too close to
+//! the edge of the 0..4095 window of the servo (typically 5-8 writes per run
+//! for all motors together; fewer on an arm that was calibrated before). The
+//! write is bracketed by torque off/on for about three bus commands, so the
+//! servo restarts from its present position whatever it does with its old goal.
+//!
+//! Protection settings during the run: Overload Torque is raised (80 % on the
+//! follower, 100 % on a leader) because lifting needs more than the 25 % the
+//! freeze leaves for longer than the 2 s protection time. The cost: a stalled
+//! motor is not cut back by the servo during the run; the run limits torque
+//! itself (38 % and less while probing on the follower) and FreezeCalibration
+//! writes the standard values back at the end. A failed or stopped run writes the
+//! old values back too, except on a motor that still holds the arm (the normal
+//! 25 % would let it sink); the error message names those motors.
+//!
+//! The algorithm is picked with `ST3215_ELROBOT_CALIBRATION=any-pose` (see `mod.rs`).
+
+use super::bus::CalibrationBus;
+use super::calibrator::ST3215Calibrator;
+use super::elrobot_model::{expected_spans, ArmModel, ArmVariant, BalanceTable, HUB_POSE, JOINTS, PITCH, TICKS_PER_RAD};
+use crate::protocol::{EepromRegister, RamRegister};
+use crate::st3215_proto::InferenceState;
+use crate::state::ST3215BusCommunicator;
+use log::info;
+use prost::Message;
+use std::collections::VecDeque;
+use std::f64::consts::FRAC_PI_2;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tokio::sync::watch;
+use tokio::time::{Duration, Instant};
+
+type CalResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The run stops before any lift when the shoulder motor (2) of a leader arm is estimated
+/// below this torque (N*m, at the torque limit used). Folded as well as it can be, the arm
+/// needs about 0.36 N*m at the forward stop of motor 2, more while it stands up from a bad
+/// pose, plus friction and a reserve to stop a moving arm.
+const MIN_COLUMN_TORQUE: f64 = 0.60;
+/// Stall torque = this * volts^2 / no-load speed (rad/s). From the owner's figure for the
+/// 7.4 V ST3215 (about 1.9 N*m at 1:345, 45 rpm); other gear ratios scale both numbers.
+const STALL_TORQUE_FACTOR: f64 = 0.1634;
+
+/// Supply voltage below this means a leader arm (5-7.4 V), above a follower (12 V).
+const LEADER_MAX_VOLTAGE: f64 = 9.5;
+/// A leader below this supply is not calibrated at all (clean stop before any motion). In the
+/// simulator 5 V leaders either stop early (1:147) or sometimes fall (1:191); at 7 V they pass.
+const MIN_LEADER_VOLTAGE: f64 = 6.0;
+/// After a failed run, a motor with torque on and a load above this (0.1 % units, so 18 %)
+/// counts as holding the arm and keeps its raised overload setting (see `restore_eeprom`).
+const RESTORE_HOLD_LOAD: i64 = 180;/// A measured range may differ from the URDF span by this many steps (~7 deg): printed parts
+/// and horn play differ a little from the model.
+const SPAN_TOLERANCE: f64 = 80.0;
+/// Positions stay this far inside the 0..4095 window of the servo. A servo that holds a
+/// position right at the edge and sags across it sees an error of a full turn and runs off
+/// with all its torque, so the motors that carry weight get a wide margin.
+const FRAME_MARGIN: i64 = 40;
+const FRAME_MARGIN_LOADED: i64 = 150;
+/// The goal runs this many steps ahead of the present position during a sweep, so a motor that
+/// hits something pushes with the torque limit only and stops pushing at once when told.
+const LOOKAHEAD: i64 = 100;
+const SWEEP_SPEED: u16 = 500;
+const MOVE_SPEED: f64 = 400.0;
+const ACCELERATION: u8 = 30;
+/// No progress of this many steps within `STALL_WINDOW` = contact.
+const STALL_STEPS: i64 = 5;
+const STALL_WINDOW: Duration = Duration::from_millis(300);
+const SWEEP_GRACE: Duration = Duration::from_millis(500);
+/// Planned poses must keep this distance (m) from the table and from the arm itself.
+const PLAN_CLEARANCE: f64 = 0.012;
+
+/// Motor indexes (0-based) with readable names.
+const J1: usize = 0;
+const J2: usize = 1;
+const J3: usize = 2;
+const J4: usize = 3;
+const J5: usize = 4;
+const J6: usize = 5;
+const J7: usize = 6;
+const J8: usize = 7;
+
+/// Torque limits (fraction of stall torque) per motor while it sweeps or probes: this is
+/// what a stop or the table gets pressed with.
+const FOLLOWER_LIMITS: [f64; JOINTS] = [0.20, 0.38, 0.32, 0.30, 0.20, 0.20, 0.20, 0.15];
+/// Torque limits while a motor holds or follows a planned move (it must not give way).
+const FOLLOWER_HOLD_LIMITS: [f64; JOINTS] = [0.30, 0.70, 0.60, 0.50, 0.30, 0.30, 0.30, 0.20];
+const FOLLOWER_LIMIT_CAP: f64 = 0.70;
+const LEADER_LIMITS: [f64; JOINTS] = [0.50, 0.98, 0.98, 0.98, 0.50, 0.70, 0.50, 0.40];
+const LEADER_LIMIT_CAP: f64 = 0.98;
+/// Largest load difference (0.1 % duty) between "came from below" and "came from above" that
+/// gearbox friction alone can explain. More than that means the joint presses on something.
+const FOLLOWER_FRICTION_BAND: f64 = 240.0;
+const LEADER_FRICTION_BAND: f64 = 440.0;
+
+fn deg(d: f64) -> f64 {
+    d.to_radians()
+}
+
+#[derive(Clone, Copy, Default)]
+struct Joint {
+    seen: bool,
+    stamp: u64,
+    /// Present position as the servo reports it (0..4095).
+    displayed: i64,
+    offset: i64,
+    raw: i64,
+    /// Raw encoder position without wrap-around (continuous steps).
+    u: i64,
+    speed: i64,
+    /// Present load, 0.1 % of duty, positive = pushing towards larger positions.
+    load: i64,
+    torque_on: bool,
+    /// Goal position register (displayed frame).
+    goal: i64,
+    voltage: f64,
+    error: bool,
+    /// Measured hard stops.
+    u_min: Option<i64>,
+    u_max: Option<i64>,
+    /// One known (position, angle) pair: gives the joint angle for any position.
+    anchor: Option<(i64, f64)>,
+    limit_written: Option<u16>,
+    speed_written: Option<u16>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Raise {
+    /// Gravity load is about zero: the part above this joint is balanced over it.
+    Balanced,
+    /// Uphill is blocked by a stop (direction given).
+    BlockedUp(i64),
+    /// The motor cannot lift.
+    Weak,
+    /// The joint does not move either way.
+    Stuck,
+    /// Another motor (index given) ran out of torque holding the arm while this one moved.
+    HolderWeak(usize),
+}
+
+#[derive(Clone, Copy)]
+enum Coupling {
+    None,
+    /// The slave turns the opposite way by the same amount: everything after it keeps its
+    /// direction in space.
+    /// If the slave cannot follow (it reached its own stop), `spill` takes over the rest.
+    Counter { slave: usize, master0: i64, slave0: i64, spill: Option<(usize, i64)> },
+    /// The master is motor 2, 3 or 4; the other two follow the balance table of the master,
+    /// which keeps the weight over the joints (small load) and the arm clear of the table.
+    Balanced,
+}
+
+struct Gravity {
+    /// Load after approaching from below / from above (0.1 % duty).
+    l_plus: f64,
+    l_minus: f64,
+    plus_ok: bool,
+    minus_ok: bool,
+}
+
+struct AnyPose<'a> {
+    cal: &'a mut ST3215Calibrator,
+    model: ArmModel,
+    j: [Joint; JOINTS],
+    limit: [f64; JOINTS],
+    hold: [f64; JOINTS],
+    limit_cap: f64,
+    offset_writes: u32,
+    /// Torque switch of every motor when the run started.
+    initial_torque: [bool; JOINTS],
+    /// Supply voltage (V) and the estimated stall torque of a leader motor (N*m).
+    supply: f64,
+    stall_estimate: Option<f64>,
+    leader: bool,
+    /// True while old servo errors are being cleared at the start.
+    ignore_errors: bool,
+    /// Balance tables for masters 2, 3, 4 (built once the arm variant is known).
+    tables: Vec<BalanceTable>,
+    /// Set by `sweep` when it stopped because a holding motor was close to its torque limit.
+    overloaded: Option<usize>,
+    overload_count: u32,
+    yields: u32,
+    /// Where the running sweep expects its stop; it slows down shortly before.
+    slow_at: Option<i64>,
+    /// EEPROM values changed for the run: (motor index, address, original bytes).
+    restore: Vec<(usize, u8, Vec<u8>)>,
+}
+
+/// Starts the calibration in the background (same contract as `elrobot::auto_calibrate`).
+pub async fn auto_calibrate(
+    target_bus_serial: String,
+    comm: Arc<ST3215BusCommunicator>,
+) -> Result<Arc<AtomicBool>, Box<dyn std::error::Error>> {
+    info!("Starting ElRobot any-pose auto-calibration for bus {}", target_bus_serial);
+
+    let (inference_tx, inference_rx) = watch::channel(InferenceState::default());
+    let inference_queue_id = comm.normfs.resolve("st3215/inference");
+    let stop_requested = Arc::new(AtomicBool::new(false));
+
+    let normfs = comm.normfs.clone();
+    tokio::spawn(async move {
+        let _ = normfs.subscribe(
+            &inference_queue_id,
+            Box::new(move |entries: &[(normfs::UintN, bytes::Bytes)]| {
+                for (_, data) in entries {
+                    if let Ok(state) = InferenceState::decode(data.as_ref()) {
+                        // Exit subscription if receiver was dropped
+                        if inference_tx.send(state).is_err() {
+                            info!("Stop auto-calibration state subscription");
+                            return false;
+                        }
+                    }
+                }
+                true
+            }),
+        );
+    });
+
+    let target_serial = target_bus_serial.clone();
+    let stop_flag = stop_requested.clone();
+    let comm_cleanup = comm.clone();
+    tokio::spawn(async move {
+        match run_any_pose_calibration(target_serial.clone(), comm, inference_rx, stop_flag).await {
+            Ok(_) => log::info!("ElRobot any-pose calibration completed successfully"),
+            Err(e) => log::error!("ElRobot any-pose calibration failed: {}", e),
+        }
+        comm_cleanup.clear_calibration_stop(&target_serial);
+    });
+
+    Ok(stop_requested)
+}
+
+pub(super) async fn run_any_pose_calibration(
+    target_bus_serial: String,
+    comm: Arc<dyn CalibrationBus>,
+    inference_rx: watch::Receiver<InferenceState>,
+    stop_requested: Arc<AtomicBool>,
+) -> CalResult<()> {
+    info!("Resetting calibration bounds for bus {}", target_bus_serial);
+    comm.reset_bounds(&target_bus_serial);
+
+    let mut calibrator = ST3215Calibrator::new(target_bus_serial.clone(), comm.clone(), inference_rx, stop_requested);
+    calibrator.set_active_motors(vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    calibrator.set_total_steps(TOTAL_STEPS);
+    comm.update_calibration_progress(
+        &target_bus_serial,
+        0,
+        TOTAL_STEPS,
+        "Starting calibration",
+        crate::state::CalibrationStatus::InProgress,
+        None,
+    );
+
+    let mut run = AnyPose {
+        cal: &mut calibrator,
+        model: ArmModel::new(ArmVariant::Follower),
+        j: [Joint::default(); JOINTS],
+        limit: FOLLOWER_LIMITS,
+        hold: FOLLOWER_HOLD_LIMITS,
+        limit_cap: FOLLOWER_LIMIT_CAP,
+        offset_writes: 0,
+        initial_torque: [true; JOINTS],
+        supply: 0.0,
+        stall_estimate: None,
+        leader: false,
+        ignore_errors: true,
+        tables: Vec::new(),
+        overloaded: None,
+        overload_count: 0,
+        yields: 0,
+        slow_at: None,
+        restore: Vec::new(),
+    };
+    let mut result = run.sequence().await;
+    let offset_writes = run.offset_writes;
+    let arcs = result.as_ref().ok().cloned();
+    if result.is_err() {
+        // Leave the motors holding (never drop the arm) but put the protection settings back.
+        let stopped = run.cal.is_stopped();
+        let kept = run.restore_eeprom(stopped).await;
+        if !kept.is_empty() && !stopped {
+            if let Err(e) = result {
+                result = Err(format!(
+                    "{}. Motors {:?} still hold the arm, so their overload protection stays raised \
+                     until the next calibration",
+                    e, kept
+                )
+                .into());
+            }
+        }
+    }
+
+    match (result, arcs) {
+        (Ok(_), Some(arcs)) => {
+            info!("Any-pose calibration finished, {} offset writes", offset_writes);
+            if let Err(e) = calibrator.save_arcs(&arcs).await {
+                calibrator.mark_failed(&e.to_string());
+                return Err(e);
+            }
+            calibrator.mark_done();
+            Ok(())
+        }
+        (Err(e), _) => {
+            calibrator.mark_failed(&e.to_string());
+            Err(e)
+        }
+        _ => unreachable!(),
+    }
+}
+
+const TOTAL_STEPS: u32 = 14;
+
+impl AnyPose<'_> {
+    // ───────────────────────── state ─────────────────────────
+
+    /// Takes the next state update and brings the unwrapped positions up to date.
+    async fn refresh(&mut self) -> CalResult<()> {
+        self.cal.check_stop().await?;
+        let motors = self.cal.next_motors().await?;
+        for m in motors {
+            if m.id == 0 || m.id as usize > JOINTS {
+                continue;
+            }
+            let i = m.id as usize - 1;
+            let s = &m.state;
+            if s.len() < RamRegister::PresentCurrent.address() as usize + 2 {
+                continue;
+            }
+            let j = &mut self.j[i];
+            if j.seen && j.stamp == m.monotonic_stamp_ns {
+                continue;
+            }
+            let rd16 = |addr: u8| u16::from_le_bytes([s[addr as usize], s[addr as usize + 1]]);
+            j.displayed = crate::protocol::get_motor_position(s) as i64;
+            j.offset = rd16(EepromRegister::Offset.address()) as i16 as i64;
+            let raw = (j.displayed + j.offset).rem_euclid(4096);
+            if j.seen {
+                let mut d = raw - j.raw;
+                if d > 2048 {
+                    d -= 4096;
+                } else if d < -2048 {
+                    d += 4096;
+                }
+                j.u += d;
+            } else {
+                j.u = raw;
+            }
+            j.raw = raw;
+            let speed = rd16(RamRegister::PresentSpeed.address());
+            j.speed = (speed & 0x7FFF) as i64 * if speed & 0x8000 != 0 { -1 } else { 1 };
+            let load = rd16(RamRegister::PresentLoad.address());
+            j.load = (load & 0x3FF) as i64 * if load & 0x400 != 0 { -1 } else { 1 };
+            j.torque_on = s[RamRegister::TorqueEnable.address() as usize] != 0;
+            j.goal = crate::protocol::get_motor_goal_position(s) as i64;
+            j.voltage = s[RamRegister::PresentVoltage.address() as usize] as f64 / 10.0;
+            j.error = m.error.is_some();
+            j.stamp = m.monotonic_stamp_ns;
+            j.seen = true;
+        }
+        Ok(())
+    }
+
+    /// Waits until every listed motor has a newer sample.
+    async fn wait_fresh(&mut self, joints: &[usize]) -> CalResult<()> {
+        let stamps: Vec<u64> = joints.iter().map(|&i| self.j[i].stamp).collect();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            self.refresh().await?;
+            if joints.iter().zip(&stamps).all(|(&i, &st)| self.j[i].seen && self.j[i].stamp != st) {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err("Motor state is not updating".into());
+            }
+        }
+        for &i in joints {
+            if self.j[i].error && !self.ignore_errors {
+                return Err(format!("Motor {}: the servo reports an error (overload?)", i + 1).into());
+            }
+        }
+        Ok(())
+    }
+
+    async fn pause(&mut self, ms: u64) -> CalResult<()> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            self.refresh().await?;
+        }
+        Ok(())
+    }
+
+    // ───────────────────────── angles ─────────────────────────
+
+    fn dir(&self, j: usize) -> f64 {
+        self.model.joints[j].enc_dir
+    }
+
+    fn q_at(&self, j: usize, u: i64) -> Option<f64> {
+        self.j[j].anchor.map(|(u0, q0)| q0 + self.dir(j) * (u - u0) as f64 / TICKS_PER_RAD)
+    }
+
+    fn q(&self, j: usize) -> Option<f64> {
+        self.q_at(j, self.j[j].u)
+    }
+
+    fn u_for(&self, j: usize, q: f64) -> i64 {
+        // Without a known angle the joint is simply left where it is.
+        let Some((u0, q0)) = self.j[j].anchor else {
+            return self.j[j].u;
+        };
+        u0 + (self.dir(j) * (q - q0) * TICKS_PER_RAD).round() as i64
+    }
+
+    /// Angle of the stop at the small-encoder end / the large-encoder end.
+    fn stop_angles(&self, j: usize) -> (f64, f64) {
+        let jd = &self.model.joints[j];
+        if jd.enc_dir > 0.0 {
+            (jd.lower, jd.upper)
+        } else {
+            (jd.upper, jd.lower)
+        }
+    }
+
+    fn set_stop(&mut self, j: usize, dir: i64, u: i64) {
+        let (q_min, q_max) = self.stop_angles(j);
+        if dir < 0 {
+            self.j[j].u_min = Some(u);
+        } else {
+            self.j[j].u_max = Some(u);
+        }
+        if self.j[j].u_min.is_some() != self.j[j].u_max.is_some() || self.j[j].anchor.is_none() {
+            self.j[j].anchor = Some((u, if dir < 0 { q_min } else { q_max }));
+        }
+        info!("Motor {}: stop {} at raw {}", j + 1, if dir < 0 { "min" } else { "max" }, u.rem_euclid(4096));
+    }
+
+    /// Known or predicted positions of both stops.
+    fn range(&self, j: usize) -> Option<(i64, i64)> {
+        let span = self.model.span_ticks(j).round() as i64;
+        match (self.j[j].u_min, self.j[j].u_max) {
+            (Some(a), Some(b)) => Some((a, b)),
+            (Some(a), None) => Some((a, a + span)),
+            (None, Some(b)) => Some((b - span, b)),
+            (None, None) => self.j[j].anchor.map(|_| {
+                let (q_min, q_max) = self.stop_angles(j);
+                (self.u_for(j, q_min), self.u_for(j, q_max))
+            }),
+        }
+    }
+
+    /// All joint angles for the model; unknown ones are taken as zero (wrist) which is what
+    /// the sequence has arranged by the time planning starts.
+    fn q_all(&self) -> [f64; JOINTS] {
+        let mut q = [0.0; JOINTS];
+        for (i, v) in q.iter_mut().enumerate() {
+            *v = self.q(i).unwrap_or(0.0);
+        }
+        q
+    }
+
+    // ───────────────────────── writes ─────────────────────────
+
+    async fn set_limit(&mut self, j: usize, fraction: f64) -> CalResult<()> {
+        let v = (fraction * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        if self.j[j].limit_written != Some(v) {
+            self.cal
+                .send_write_verified(j as u8 + 1, RamRegister::TorqueLimit.address(), v.to_le_bytes().to_vec())
+                .await?;
+            self.j[j].limit_written = Some(v);
+        }
+        Ok(())
+    }
+
+    async fn set_speed(&mut self, j: usize, speed: u16) -> CalResult<()> {
+        if self.j[j].speed_written != Some(speed) {
+            self.cal
+                .send_write_verified(j as u8 + 1, RamRegister::GoalSpeed.address(), speed.to_le_bytes().to_vec())
+                .await?;
+            self.j[j].speed_written = Some(speed);
+        }
+        Ok(())
+    }
+
+    fn displayed_for(&self, j: usize, u: i64) -> i64 {
+        self.j[j].displayed + (u - self.j[j].u)
+    }
+
+    fn margin(&self, j: usize) -> i64 {
+        if matches!(j, J2 | J3 | J4 | J6) {
+            FRAME_MARGIN_LOADED
+        } else {
+            FRAME_MARGIN
+        }
+    }
+
+    fn in_frame(&self, j: usize, u: i64) -> bool {
+        let m = self.margin(j);
+        (m..=4095 - m).contains(&self.displayed_for(j, u))
+    }
+
+    /// Sends goal positions (in continuous steps) for several motors in one bus transaction.
+    async fn set_goals(&mut self, goals: &[(usize, i64)]) -> CalResult<()> {
+        let values: Vec<(u8, Vec<u8>)> = goals
+            .iter()
+            .map(|&(j, u)| {
+                let m = self.margin(j) / 2;
+                let d = self.displayed_for(j, u).clamp(m, 4095 - m) as u16;
+                (j as u8 + 1, d.to_le_bytes().to_vec())
+            })
+            .collect();
+        self.cal.sync_write(RamRegister::GoalPosition.address(), &values).await
+    }
+
+    async fn stop_here(&mut self, joints: &[usize]) -> CalResult<()> {
+        self.wait_fresh(joints).await?;
+        let goals: Vec<(usize, i64)> = joints.iter().map(|&j| (j, self.j[j].u)).collect();
+        self.set_goals(&goals).await
+    }
+
+    /// Writes an EEPROM byte/word only when the present value is not acceptable.
+    async fn ensure_eeprom(&mut self, j: usize, reg: EepromRegister, wanted: u16, ok: impl Fn(u16) -> bool) -> CalResult<()> {
+        let addr = reg.address();
+        let size = reg.size() as usize;
+        let id = j as u8 + 1;
+        let motors = self.cal.next_motors().await?;
+        let Some(m) = motors.iter().find(|m| m.id == id as u32) else {
+            return Err(format!("Motor {} not found", id).into());
+        };
+        let bytes = m.state[addr as usize..addr as usize + size].to_vec();
+        let present = if size == 1 { bytes[0] as u16 } else { u16::from_le_bytes([bytes[0], bytes[1]]) };
+        if ok(present) {
+            return Ok(());
+        }
+        info!("Motor {}: {} {} -> {}", id, reg.name(), present, wanted);
+        let value = if size == 1 { vec![wanted as u8] } else { wanted.to_le_bytes().to_vec() };
+        self.cal.send_eeprom_write_verified(id, addr, value).await?;
+        self.restore.push((j, addr, bytes));
+        Ok(())
+    }
+
+    /// Puts the protection settings changed by `prepare` back after a failed or stopped run.
+    /// Returns the ids of the motors whose settings stay raised.
+    ///
+    /// A motor that is holding a real load right now keeps its raised settings: the normal
+    /// overload setting (25 %) would cut its torque after the 2 s protection time and let
+    /// the arm sink. Its settings stay until the next successful calibration (or a freeze)
+    /// writes the standard values; the servo's temperature protection still works. All other
+    /// motors are restored one by one. After a stop every motor is restored: the stop has
+    /// already switched the torque off.
+    async fn restore_eeprom(&mut self, stopped: bool) -> Vec<u8> {
+        if self.restore.is_empty() {
+            return Vec::new();
+        }
+        if !stopped {
+            // End any push against a contact first (goal = where each motor is), so only the
+            // load of really holding the arm is left when it is read. Only motors that have
+            // torque on: a goal write would switch a free motor on.
+            let on: Vec<usize> = (0..JOINTS).filter(|&j| self.j[j].torque_on).collect();
+            if !on.is_empty() {
+                let _ = self.stop_here(&on).await;
+            }
+            let _ = self.pause(500).await;
+        }
+        let holding = |m: &Joint| !stopped && m.torque_on && m.load.abs() > RESTORE_HOLD_LOAD;
+        let mut kept: Vec<u8> = Vec::new();
+        for (j, addr, bytes) in std::mem::take(&mut self.restore) {
+            let id = j as u8 + 1;
+            if holding(&self.j[j]) {
+                if !kept.contains(&id) {
+                    kept.push(id);
+                }
+                continue;
+            }
+            if let Err(e) = self.cal.send_eeprom_write_verified(id, addr, bytes).await {
+                log::warn!("Motor {}: could not restore register 0x{:02X}: {}", id, addr, e);
+                if !kept.contains(&id) {
+                    kept.push(id);
+                }
+            }
+        }
+        if !kept.is_empty() {
+            let loads: Vec<i64> = kept.iter().map(|&id| self.j[id as usize - 1].load).collect();
+            log::warn!("Protection settings left raised on motors {:?} (holding the arm, load {:?})", kept, loads);
+        }
+        kept
+    }
+
+    /// Makes the servo's 0..4095 window contain `lo..=hi` (continuous steps), rewriting the
+    /// EEPROM Offset if it does not. When the range of the joint is known the whole range is
+    /// put in the window, so no later write is needed.
+    async fn ensure_frame(&mut self, j: usize, lo: i64, hi: i64) -> CalResult<()> {
+        self.wait_fresh(&[j]).await?;
+        if self.in_frame(j, lo) && self.in_frame(j, hi) {
+            return Ok(());
+        }
+        let u = self.j[j].u;
+        let (mut a, mut b) = (lo.min(hi), lo.max(hi));
+        if let Some((r0, r1)) = self.range(j) {
+            let (w0, w1) = (a.min(r0 - 60), b.max(r1 + 60));
+            if w1 - w0 <= 4095 - 2 * self.margin(j) {
+                a = w0;
+                b = w1;
+            }
+        }
+        if b - a > 4095 - 2 * self.margin(j) {
+            return Err(format!("Motor {}: move of {} steps does not fit the servo range", j + 1, b - a).into());
+        }
+        // Centre a..b in the window.
+        let new_displayed = 2048 - ((a + b) / 2 - u);
+        self.rewrite_offset(j, new_displayed).await
+    }
+
+    /// Changes the EEPROM Offset so that the present position reads `new_displayed`.
+    async fn rewrite_offset(&mut self, j: usize, new_displayed: i64) -> CalResult<()> {
+        let id = j as u8 + 1;
+        let raw = self.j[j].raw;
+        let mut d = new_displayed.clamp(0, 4095);
+        let wrap = |o: i64| if o > 2047 { o - 4096 } else if o < -2048 { o + 4096 } else { o };
+        let mut offset = wrap(raw - d);
+        if offset == -2048 {
+            d += 1;
+            offset = wrap(raw - d);
+        }
+        if offset == self.j[j].offset {
+            return Ok(());
+        }
+        info!("Motor {}: offset {} -> {}", id, self.j[j].offset, offset);
+        let was_on = self.j[j].torque_on;
+        self.cal.unlock_eeprom(id).await?;
+        self.cal
+            .send_reg_write(id, EepromRegister::Offset.address(), (offset as i16).to_le_bytes().to_vec())
+            .await?;
+        // Short torque-off bracket: the trajectory restarts from the present position, whatever
+        // the servo does with its old goal number in the new frame.
+        if was_on {
+            self.cal.send_write(id, RamRegister::TorqueEnable.address(), vec![0]).await?;
+        }
+        self.cal.send_action(id).await?;
+        if was_on {
+            // Same goal as before, re-labelled for the new offset: a motor that holds a load
+            // keeps its position error and does not sag.
+            let goal = (self.j[j].goal + self.j[j].offset - offset).rem_euclid(4096);
+            self.cal
+                .send_write(id, RamRegister::GoalPosition.address(), (goal as u16).to_le_bytes().to_vec())
+                .await?;
+            self.cal.send_write(id, RamRegister::TorqueEnable.address(), vec![1]).await?;
+        }
+        self.cal.lock_eeprom(id).await?;
+        self.offset_writes += 1;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            self.wait_fresh(&[j]).await?;
+            if self.j[j].offset == offset {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(format!("Motor {}: offset write was not accepted", id).into());
+            }
+        }
+    }
+
+    // ───────────────────────── motion ─────────────────────────
+
+    fn slave_goals(&self, master: usize, coupling: &Coupling) -> Vec<(usize, i64)> {
+        match *coupling {
+            Coupling::None => Vec::new(),
+            Coupling::Counter { slave, master0, slave0, spill } => {
+                let wanted = slave0 - (self.j[master].u - master0);
+                let mut target = wanted;
+                if let Some((lo, hi)) = self.range(slave) {
+                    if hi - lo > 70 {
+                        target = target.clamp(lo + 35, hi - 35);
+                    }
+                }
+                let mut goals = vec![(slave, target)];
+                if let Some((second, second0)) = spill {
+                    let missing = wanted - self.j[slave].u;
+                    let rest = missing - missing.clamp(-60, 60);
+                    goals.push((second, second0 + rest));
+                }
+                goals
+            }
+            Coupling::Balanced => {
+                let table = &self.tables[master - 1];
+                let row = table.at(self.q(master).unwrap_or(HUB_POSE[master - 1]));
+                vec![
+                    (table.others[0], self.u_for(table.others[0], row[0])),
+                    (table.others[1], self.u_for(table.others[1], row[1])),
+                ]
+            }
+        }
+    }
+
+    /// A pitch motor that only holds the arm (it is not in `moving`) and has been at its
+    /// torque limit for several samples in a row: the arm is about to sink.
+    fn holder_at_limit(&mut self, moving: &[usize]) -> Option<usize> {
+        let holder = [J2, J3, J4].into_iter().find(|&h| {
+            !moving.contains(&h)
+                && self.j[h].torque_on
+                && self.j[h].load.abs() as f64 >= 0.93 * self.j[h].limit_written.unwrap_or(1000) as f64
+        });
+        self.overload_count = if holder.is_some() { self.overload_count + 1 } else { 0 };
+        if self.overload_count >= 4 {
+            holder
+        } else {
+            None
+        }
+    }
+
+    /// Keeps the weight-carrying motors away from the edge of their 0..4095 window, also when
+    /// they only hold: a holder that sinks across the edge would see a full-turn error and
+    /// drive itself into a stop with all its torque.
+    async fn keep_holders_in_frame(&mut self) -> CalResult<()> {
+        for j in [J2, J3, J4, J6] {
+            let u = self.j[j].u;
+            if self.j[j].seen && !(self.in_frame(j, u - 200) && self.in_frame(j, u + 200)) {
+                info!("Motor {}: close to the edge of its position window, moving the window", j + 1);
+                self.ensure_frame(j, u - 700, u + 700).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Called when a move starts: clears the holder watch.
+    fn start_guard(&mut self) {
+        self.overloaded = None;
+        self.overload_count = 0;
+        self.yields = 0;
+    }
+
+    /// Watches the holding motors while others move. A holder at its limit first gives way
+    /// (its goal is set to where it is): that ends a fight between position-held joints when
+    /// the arm touches the table. If it keeps happening the holder is too weak; then the
+    /// index of that motor is returned and the caller must stop.
+    async fn guard_holders(&mut self, moving: &[usize]) -> CalResult<Option<usize>> {
+        self.keep_holders_in_frame().await?;
+        let Some(holder) = self.holder_at_limit(moving) else {
+            return Ok(None);
+        };
+        self.overload_count = 0;
+        self.yields += 1;
+        let u = self.j[holder].u;
+        self.set_goals(&[(holder, u)]).await?;
+        if self.yields > 8 {
+            return Ok(Some(holder));
+        }
+        Ok(None)
+    }
+
+    /// Moves `j` in direction `dir` until it stalls (returns `(true, position)`) or has gone
+    /// `max_travel` steps (returns `(false, position)`).
+    async fn sweep(&mut self, j: usize, dir: i64, max_travel: i64, coupling: Coupling) -> CalResult<(bool, i64)> {
+        self.set_limit(j, self.limit[j]).await?;
+        let result = self.sweep_inner(j, dir, max_travel, coupling).await;
+        self.set_limit(j, self.hold[j]).await?;
+        result
+    }
+
+    async fn sweep_inner(&mut self, j: usize, dir: i64, max_travel: i64, coupling: Coupling) -> CalResult<(bool, i64)> {
+        self.set_speed(j, SWEEP_SPEED).await?;
+        let slaves: Vec<usize> = self.slave_goals(j, &coupling).iter().map(|g| g.0).collect();
+        for &s in &slaves {
+            self.set_speed(s, SWEEP_SPEED * 2).await?;
+            if let Some((lo, hi)) = self.range(s) {
+                self.ensure_frame(s, lo, hi).await?;
+            }
+        }
+        let mut watch = vec![j];
+        watch.extend(&slaves);
+        self.wait_fresh(&watch).await?;
+        let end = self.j[j].u + dir * max_travel;
+        // Motors that only hold during this sweep, and where they are now.
+        let holders: Vec<(usize, i64)> =
+            [J2, J3, J4].into_iter().filter(|h| !watch.contains(h)).map(|h| (h, self.j[h].u)).collect();
+        let mut started = Instant::now();
+        let mut history: VecDeque<(Instant, i64)> = VecDeque::new();
+        let timeout = Instant::now() + Duration::from_secs(90);
+        self.start_guard();
+        loop {
+            self.wait_fresh(&watch).await?;
+            let p = self.j[j].u;
+            // A motor that holds the arm must not run out of torque while another one moves.
+            if let Some(holder) = self.guard_holders(&watch).await? {
+                self.stop_here(&watch).await?;
+                self.pause(250).await?;
+                self.overloaded = Some(holder);
+                info!("Motor {}: sweep paused, motor {} is at its torque limit", j + 1, holder + 1);
+                return Ok((false, self.j[j].u));
+            }
+            let mut carrot = p + dir * LOOKAHEAD;
+            if (end - carrot) * dir < 0 {
+                carrot = end;
+            }
+            if self.slow_at.is_some_and(|x| (x - p) * dir < 250) {
+                // Close to where the stop should be: arrive gently.
+                self.set_speed(j, SWEEP_SPEED / 3).await?;
+            }
+            if !self.in_frame(j, carrot) {
+                // Out of the servo window: stop, move the window, go on.
+                self.stop_here(&[j]).await?;
+                self.pause(250).await?;
+                let p = self.j[j].u;
+                self.ensure_frame(j, p - dir * 40, end.clamp(p - 3900, p + 3900)).await?;
+                started = Instant::now();
+                history.clear();
+                continue;
+            }
+            let mut goals = vec![(j, carrot)];
+            goals.extend(self.slave_goals(j, &coupling));
+            self.set_goals(&goals).await?;
+
+            let now = Instant::now();
+            if (end - p) * dir <= 6 {
+                self.pause(200).await?;
+                return Ok((false, self.j[j].u));
+            }
+            history.push_back((now, p));
+            while history.len() > 1 && now - history[1].0 >= STALL_WINDOW {
+                history.pop_front();
+            }
+            let (t_old, p_old) = history[0];
+            if now - started > SWEEP_GRACE && now - t_old >= STALL_WINDOW && (p - p_old).abs() < STALL_STEPS {
+                // Contact: stop pushing right away.
+                self.stop_here(&watch).await?;
+                self.pause(250).await?;
+                // A stop found while the arm sagged or slid is not trustworthy.
+                let all: Vec<usize> = holders.iter().map(|h| h.0).collect();
+                if !all.is_empty() {
+                    self.wait_fresh(&all).await?;
+                }
+                if let Some(&(h, _)) = holders.iter().find(|&&(h, u0)| (self.j[h].u - u0).abs() > 120) {
+                    return Err(format!(
+                        "Motor {} gave way while motor {} was measured; the arm needs support",
+                        h + 1,
+                        j + 1
+                    )
+                    .into());
+                }
+                return Ok((true, self.j[j].u));
+            }
+            if now > timeout {
+                self.stop_here(&watch).await?;
+                return Err(format!("Motor {}: sweep timed out", j + 1).into());
+            }
+        }
+    }
+
+    /// A sweep for the phase where the pitch angles are not known yet. On the weak leader the
+    /// sweep is cut into ~20 deg pieces and motor 2 re-balances the column after each piece,
+    /// so no motor has to hold a badly balanced arm. On any arm a sweep that stopped because a
+    /// holding motor was at its limit is continued after re-balancing.
+    async fn sweep_balanced(&mut self, j: usize, dir: i64, max_travel: i64, coupling: Coupling) -> CalResult<(bool, i64)> {
+        self.wait_fresh(&[j]).await?;
+        let end = self.j[j].u + dir * max_travel;
+        let piece = if self.leader { (deg(20.0) * TICKS_PER_RAD) as i64 } else { max_travel };
+        let mut overloads = 0;
+        loop {
+            let left = (end - self.j[j].u) * dir;
+            if left <= 6 {
+                return Ok((false, self.j[j].u));
+            }
+            let before = self.j[j].u;
+            let (hit, u) = self.sweep(j, dir, left.min(piece), coupling).await?;
+            if hit {
+                return Ok((true, u));
+            }
+            if let Some(holder) = self.overloaded {
+                overloads = if (u - before).abs() < 30 { overloads + 1 } else { 0 };
+                if overloads >= 2 {
+                    return Err(format!("Motor {} cannot hold the arm while motor {} moves", holder + 1, j + 1).into());
+                }
+            } else if (end - u) * dir <= 6 {
+                return Ok((false, u));
+            }
+            let balance = self.raise(J2).await?;
+            if balance == Raise::Weak && self.overloaded.is_some() {
+                return Err(format!("Motor 2 cannot hold the arm while motor {} moves", j + 1).into());
+            }
+        }
+    }
+
+    /// Moves several motors to absolute positions together (same duration for all).
+    /// Returns false when a motor could not follow (blocked or too weak).
+    async fn move_joints(&mut self, targets: &[(usize, i64)], speed: f64) -> CalResult<bool> {
+        let joints: Vec<usize> = targets.iter().map(|t| t.0).collect();
+        self.wait_fresh(&joints).await?;
+        for &(j, target) in targets {
+            let u = self.j[j].u;
+            self.ensure_frame(j, u.min(target) - 20, u.max(target) + 20).await?;
+            self.set_limit(j, self.hold[j]).await?;
+            self.set_speed(j, (speed * 1.6) as u16).await?;
+        }
+        self.wait_fresh(&joints).await?;
+        let starts: Vec<i64> = joints.iter().map(|&j| self.j[j].u).collect();
+        let max_dist = targets.iter().zip(&starts).map(|(t, s)| (t.1 - s).abs()).max().unwrap_or(0) as f64;
+        if max_dist < 3.0 {
+            return Ok(true);
+        }
+        let duration = max_dist / speed + 0.15;
+        let mut progress = 0.0f64; // seconds of trajectory time
+        let mut last = Instant::now();
+        let mut stalled = Duration::ZERO;
+        let mut done_since: Option<Instant> = None;
+        self.start_guard();
+        loop {
+            self.wait_fresh(&joints).await?;
+            if let Some(holder) = self.guard_holders(&joints).await? {
+                self.stop_here(&joints).await?;
+                self.pause(200).await?;
+                self.overloaded = Some(holder);
+                info!("Move stopped: motor {} is at its torque limit", holder + 1);
+                return Ok(false);
+            }
+            let now = Instant::now();
+            let dt = now - last;
+            last = now;
+            let s = (progress / duration).min(1.0);
+            let goal = |k: usize| starts[k] + ((targets[k].1 - starts[k]) as f64 * s).round() as i64;
+            let lag = (0..joints.len()).map(|k| (goal(k) - self.j[joints[k]].u).abs()).max().unwrap();
+            if lag > 150 {
+                stalled += dt;
+            } else {
+                progress += dt.as_secs_f64();
+                stalled = Duration::ZERO;
+            }
+            if stalled > Duration::from_millis(1200) {
+                self.stop_here(&joints).await?;
+                self.pause(200).await?;
+                return Ok(false);
+            }
+            let goals: Vec<(usize, i64)> = (0..joints.len()).map(|k| (joints[k], goal(k))).collect();
+            self.set_goals(&goals).await?;
+            if s >= 1.0 {
+                let since = *done_since.get_or_insert(now);
+                let settled = joints.iter().all(|&j| self.j[j].speed.abs() < 8);
+                if (settled && now - since > Duration::from_millis(150)) || now - since > Duration::from_millis(1500) {
+                    let worst = targets.iter().map(|&(j, t)| (t - self.j[j].u).abs()).max().unwrap();
+                    return Ok(worst <= 110);
+                }
+            }
+        }
+    }
+
+    // ───────────────────────── gravity ─────────────────────────
+
+    async fn mean_load(&mut self, j: usize) -> CalResult<f64> {
+        self.pause(180).await?;
+        let mut sum = 0.0;
+        for _ in 0..3 {
+            self.wait_fresh(&[j]).await?;
+            sum += self.j[j].load as f64;
+        }
+        Ok(sum / 3.0)
+    }
+
+    /// Pushes the joint `w` steps in direction `dir` by moving the goal ahead little by little,
+    /// then leaves the goal where it is. Works with any P gain and any load: the goal lead grows
+    /// until the motor moves. Returns false when it does not move (blocked or too weak).
+    async fn nudge(&mut self, j: usize, dir: i64, w: i64) -> CalResult<bool> {
+        let result = self.nudge_inner(j, dir, w).await;
+        self.set_limit(j, self.hold[j]).await?;
+        result
+    }
+
+    async fn nudge_inner(&mut self, j: usize, dir: i64, w: i64) -> CalResult<bool> {
+        // The goal may run this far ahead of the joint (enough for 100 % duty with any P gain).
+        const MAX_LEAD: i64 = 400;
+        self.wait_fresh(&[j]).await?;
+        let p0 = self.j[j].u;
+        let reach = w + MAX_LEAD + 60;
+        self.ensure_frame(j, p0 - if dir < 0 { reach } else { MAX_LEAD }, p0 + if dir > 0 { reach } else { MAX_LEAD })
+            .await?;
+        self.set_limit(j, self.limit[j]).await?;
+        self.set_speed(j, SWEEP_SPEED).await?;
+        self.wait_fresh(&[j]).await?;
+        let p0 = self.j[j].u;
+        let mut lead = 0;
+        let mut waited = 0;
+        self.start_guard();
+        loop {
+            if let Some(holder) = self.guard_holders(&[j]).await? {
+                self.stop_here(&[j]).await?;
+                self.pause(200).await?;
+                self.overloaded = Some(holder);
+                return Ok(false);
+            }
+            let moved = (self.j[j].u - p0) * dir;
+            if moved >= w {
+                return Ok(true);
+            }
+            if lead - moved.max(0) < MAX_LEAD {
+                // Slow, so the joint creeps and does not overshoot its resting point; a bit
+                // faster once it is under way on a long step.
+                lead += if moved > 30 && w - moved > 60 { 8 } else { 4 };
+                waited = 0;
+                self.set_goals(&[(j, p0 + dir * lead)]).await?;
+            } else {
+                waited += 1;
+                if waited > 20 {
+                    // Not moving with the full torque limit: release and back off a little so
+                    // nothing stays pressed against the obstacle.
+                    self.wait_fresh(&[j]).await?;
+                    self.set_goals(&[(j, self.j[j].u - dir * 12)]).await?;
+                    self.pause(250).await?;
+                    return Ok(false);
+                }
+            }
+            self.wait_fresh(&[j]).await?;
+        }
+    }
+
+    /// Small wiggle around the present position. The holding load after coming from below
+    /// and after coming from above differ by twice the friction; their mean is gravity.
+    /// The second leg goes in `last_dir`, so the wiggle ends one leg further that way (uphill
+    /// when the caller knows it) and never walks the joint downhill.
+    async fn measure_gravity(&mut self, j: usize, last_dir: i64) -> CalResult<Gravity> {
+        const W: i64 = 25;
+        self.wait_fresh(&[j]).await?;
+        let p0 = self.j[j].u;
+        // A leg counts only if the joint really moved and the motor was not at its limit
+        // (pushing into something soft, like the table through the other joints).
+        let saturated = 850.0 * self.limit[j];
+        let mut load = [0.0; 2]; // [after a move towards -, after a move towards +]
+        let mut ok = [false; 2];
+        for (leg, dir) in [(0, -last_dir), (1, last_dir)] {
+            let k = if dir > 0 { 1 } else { 0 };
+            let travel = if leg == 0 { W } else { ((p0 + dir * W) - self.j[j].u) * dir };
+            // The reading is taken with the same (probe) torque limit as the move.
+            let moved = self.nudge_inner(j, dir, travel.max(W)).await;
+            let reading = match moved {
+                Ok(_) if self.overloaded.is_none() => self.mean_load(j).await,
+                _ => Ok(0.0),
+            };
+            self.set_limit(j, self.hold[j]).await?;
+            let moved = moved?;
+            if self.overloaded.is_some() {
+                return Ok(Gravity { l_plus: load[1], l_minus: load[0], plus_ok: false, minus_ok: false });
+            }
+            load[k] = reading?;
+            ok[k] = moved && (self.j[j].u - p0) * dir >= W / 2 && load[k].abs() < saturated;
+        }
+        Ok(Gravity {
+            l_plus: load[1],
+            l_minus: load[0],
+            plus_ok: ok[1],
+            minus_ok: ok[0],
+        })
+    }
+
+    /// Moves the joint against gravity until the part above it is balanced (or a stop is in
+    /// the way). Step sizes come from a sine fit through the last two gravity readings.
+    async fn raise(&mut self, j: usize) -> CalResult<Raise> {
+        let limit = self.limit[j] * 1000.0;
+        let mut prev: Option<(i64, f64)> = None;
+        let mut amplitude = 0.0f64;
+        let mut last_g = 0.0;
+        let mut backed_off = 0;
+        let mut contact_tries = 0;
+        let mut stepped_back = false;
+        let mut uphill: i64 = 1;
+        // A weak arm must creep: a big step of the column past its balance point cannot be
+        // caught again by a motor that has little torque to spare.
+        let (first_step, max_step, tries) = match (self.leader, j == J2) {
+            (true, true) => (deg(6.0), deg(10.0), 24),
+            (true, false) => (deg(12.0), deg(30.0), 18),
+            (false, _) => (deg(20.0), deg(60.0), 14),
+        };
+        for _ in 0..tries {
+            let m = self.measure_gravity(j, uphill).await?;
+            if let Some(holder) = self.overloaded {
+                return Ok(Raise::HolderWeak(holder));
+            }
+            let u = self.j[j].u;
+            log::debug!(
+                "Motor {}: gravity probe at {}: +{:.0} ({}) -{:.0} ({})",
+                j + 1, u, m.l_plus, m.plus_ok, m.l_minus, m.minus_ok
+            );
+            let band = if self.leader { LEADER_FRICTION_BAND } else { FOLLOWER_FRICTION_BAND };
+            if m.plus_ok && m.minus_ok && m.l_plus - m.l_minus > band {
+                // Both legs needed real effort in their own direction: the joint lies on
+                // something (table, another part) and the load says nothing about gravity.
+                // Get away from the contact: the side that moves freely is the way out.
+                contact_tries += 1;
+                if contact_tries > 4 {
+                    return Ok(Raise::Stuck);
+                }
+                let step = (deg(9.0) * TICKS_PER_RAD) as i64;
+                for away in [1, -1] {
+                    let reached = self.move_joints(&[(j, u + away * step)], MOVE_SPEED).await?;
+                    if reached && (self.j[j].u - u) * away > step * 2 / 3 {
+                        break;
+                    }
+                    self.move_joints(&[(j, u)], MOVE_SPEED).await?;
+                }
+                prev = None;
+                continue;
+            }
+            // With one side blocked the arm rests on something; the free side tells the direction.
+            let g = match (m.plus_ok, m.minus_ok) {
+                (true, true) => 0.5 * (m.l_plus + m.l_minus),
+                (true, false) => m.l_plus,
+                (false, true) => m.l_minus,
+                (false, false) => return Ok(Raise::Stuck),
+            };
+            last_g = g;
+            let friction = if m.plus_ok && m.minus_ok { 0.5 * (m.l_plus - m.l_minus).abs() } else { 0.0 };
+            let threshold = (0.12 * amplitude).max(0.35 * friction).max(14.0);
+            if g.abs() < threshold {
+                if m.plus_ok != m.minus_ok && backed_off < 3 {
+                    // Balanced but touching something on one side: move away from it and look
+                    // again, so the reading is not disturbed by the contact.
+                    backed_off += 1;
+                    let away: i64 = if m.plus_ok { 1 } else { -1 };
+                    self.move_joints(&[(j, u + away * (deg(12.0) * TICKS_PER_RAD) as i64)], MOVE_SPEED).await?;
+                    prev = None;
+                    continue;
+                }
+                return Ok(Raise::Balanced);
+            }
+            let dir: i64 = if g > 0.0 { 1 } else { -1 };
+            if let Some((u0, g0)) = prev {
+                if g0 * g < 0.0 && m.plus_ok && m.minus_ok {
+                    // The last step went over the top: the balance point lies between the two
+                    // readings. Go to where the straight line between them crosses zero.
+                    let target = u + ((u0 - u) as f64 * g.abs() / (g.abs() + g0.abs())).round() as i64;
+                    let way = target - u;
+                    if way.abs() > 6 {
+                        self.nudge(j, way.signum(), way.abs()).await?;
+                    }
+                    return Ok(Raise::Balanced);
+                }
+            }
+            if (dir > 0 && !m.plus_ok) || (dir < 0 && !m.minus_ok) {
+                if !stepped_back {
+                    // "Uphill is blocked" has two causes that look the same from here: a hard
+                    // stop with the balance point behind it, or the arm propped on the table
+                    // (then the load is the table pushing back, not gravity). Step away from
+                    // the block once and look again: off the table the reading is true; at a
+                    // real stop the next reading leads straight back to it.
+                    stepped_back = true;
+                    self.nudge(j, -dir, (deg(30.0) * TICKS_PER_RAD) as i64).await?;
+                    prev = None;
+                    continue;
+                }
+                let weak_at = if self.leader { 0.6 } else { 0.85 };
+                return Ok(if g.abs() > weak_at * limit { Raise::Weak } else { Raise::BlockedUp(dir) });
+            }
+            // Sine fit: g(u) = A * sin((u_top - u) / TICKS_PER_RAD).
+            let mut step = first_step;
+            if let Some((u0, g0)) = prev {
+                let delta = (u - u0) as f64 / TICKS_PER_RAD;
+                if delta.abs() > deg(3.0) {
+                    let a_cos = (g0 * delta.cos() - g) / delta.sin();
+                    let x0 = g0.atan2(a_cos);
+                    let x1 = x0 - delta;
+                    amplitude = (g0 * g0 + a_cos * a_cos).sqrt();
+                    step = if x1 * dir as f64 > 0.0 && x1.abs() < deg(100.0) { x1.abs() } else { deg(40.0) };
+                }
+            }
+            let step = (step.clamp(deg(5.0), max_step) * TICKS_PER_RAD) as i64;
+            prev = Some((u, g));
+            uphill = dir;
+            // Closed-loop step: the goal lead grows until the joint has really moved that far
+            // (a plain goal would fall short by the P-controller droop under load).
+            self.nudge(j, dir, step).await?;
+            if let Some(holder) = self.overloaded {
+                // This step loaded another motor too much: take it back.
+                let back = (self.j[j].u - u) * dir;
+                if back > 10 {
+                    self.nudge(j, -dir, back).await?;
+                }
+                return Ok(Raise::HolderWeak(holder));
+            }
+        }
+        Ok(if last_g.abs() < 40.0 { Raise::Balanced } else { Raise::Stuck })
+    }
+
+    // ───────────────────────── ranges ─────────────────────────
+
+    /// `Ok(true)` = fits, `Ok(false)` = too short, `Err` = too long.
+    fn check_span(&self, j: usize, span: i64) -> CalResult<bool> {
+        let spans = expected_spans(j);
+        if spans.iter().any(|s| (span as f64 - s).abs() <= SPAN_TOLERANCE) {
+            return Ok(true);
+        }
+        let longest = spans.iter().cloned().fold(0.0, f64::max);
+        if span as f64 > longest + SPAN_TOLERANCE {
+            return Err(format!(
+                "Motor {}: range of {} steps is longer than expected ({:.0}); wrong joint or broken stop?",
+                j + 1,
+                span,
+                longest
+            )
+            .into());
+        }
+        Ok(false)
+    }
+
+    async fn raise_limit(&mut self, j: usize) -> CalResult<bool> {
+        let new = (self.limit[j] * 1.6).min(self.limit_cap);
+        if new <= self.limit[j] + 1e-6 {
+            return Ok(false);
+        }
+        info!("Motor {}: torque limit {:.2} -> {:.2}", j + 1, self.limit[j], new);
+        self.limit[j] = new;
+        self.hold[j] = self.hold[j].max(new);
+        Ok(true)
+    }
+
+    /// Full sweep to both stops for a joint that is free where the arm is now.
+    async fn calibrate_free(&mut self, j: usize) -> CalResult<()> {
+        let cap = expected_spans(j).iter().cloned().fold(0.0, f64::max) as i64 + 300;
+        for attempt in 0..2 {
+            let (hit_a, a) = self.sweep(j, -1, cap, Coupling::None).await?;
+            let (hit_b, b) = self.sweep(j, 1, cap, Coupling::None).await?;
+            if !hit_a || !hit_b {
+                return Err(format!("Motor {}: no stop found", j + 1).into());
+            }
+            if self.check_span(j, b - a)? {
+                self.set_stop(j, -1, a);
+                self.set_stop(j, 1, b);
+                return Ok(());
+            }
+            info!("Motor {}: range {} is too short (attempt {})", j + 1, b - a, attempt + 1);
+            if !self.raise_limit(j).await? {
+                break;
+            }
+        }
+        Err(format!(
+            "Motor {}: range is shorter than expected even with more torque; something blocks the joint",
+            j + 1
+        )
+        .into())
+    }
+
+    /// Goes for a stop whose position is already predicted (other stop + expected span).
+    async fn find_predicted_stop(&mut self, j: usize, dir: i64, coupling: Coupling) -> CalResult<()> {
+        let (lo, hi) = self.range(j).ok_or("range not known")?;
+        let expected = if dir < 0 { lo } else { hi };
+        for _ in 0..2 {
+            let travel = ((expected - self.j[j].u) * dir).max(0) + SPAN_TOLERANCE as i64 + 60;
+            self.slow_at = Some(expected);
+            let swept = self.sweep(j, dir, travel, coupling).await;
+            self.slow_at = None;
+            let (hit, u) = swept?;
+            if hit && (u - expected).abs() as f64 <= SPAN_TOLERANCE {
+                self.set_stop(j, dir, u);
+                return Ok(());
+            }
+            if !hit && self.overloaded.is_none() {
+                return Err(format!(
+                    "Motor {}: no stop where expected; the range is longer than the model says",
+                    j + 1
+                )
+                .into());
+            }
+            info!("Motor {}: stopped {} steps before the expected stop", j + 1, (expected - u) * dir);
+            if self.overloaded.is_some() || !self.raise_limit(j).await? {
+                break;
+            }
+        }
+        let u = self.j[j].u;
+        Err(match self.overloaded {
+            Some(holder) => self.too_weak(holder, &format!("it cannot hold the arm while motor {} goes to its stop", j + 1)),
+            None => self.too_weak(j, &format!("it stalls {} steps before its stop", (expected - u).abs())),
+        })
+    }
+
+    /// Error text for a motor that does not have the torque for its job. The stop positions do
+    /// not depend on the supply voltage, so a leader can be calibrated at 7 V and used at 5 V.
+    fn too_weak(&self, j: usize, what: &str) -> Box<dyn std::error::Error + Send + Sync> {
+        let advice = if self.leader && self.supply < 6.5 {
+            "; calibrate at 7 V (the result is also valid at 5 V)"
+        } else {
+            "; check the supply, the gear ratio and that nothing blocks the arm"
+        };
+        format!("Motor {} too weak at this supply ({:.1} V): {}{}", j + 1, self.supply, what, advice).into()
+    }
+
+    // ───────────────────────── planning ─────────────────────────
+
+    /// Straight joint-space path between two pitch poses, checked with the model. A pose the
+    /// arm is already in (or a stop it must reach) may be tighter than `PLAN_CLEARANCE`; then
+    /// the path only has to open up from there.
+    fn path_is_clear(&self, from: [f64; 3], to: [f64; 3]) -> bool {
+        const SAMPLES: usize = 16;
+        let mut q = self.q_all();
+        let mut clearance = [0.0; SAMPLES + 1];
+        for (k, c) in clearance.iter_mut().enumerate() {
+            let s = k as f64 / SAMPLES as f64;
+            for i in 0..3 {
+                q[J2 + i] = from[i] + (to[i] - from[i]) * s;
+            }
+            *c = self.model.clearance(&q);
+        }
+        let (first, last) = (clearance[0], clearance[SAMPLES]);
+        clearance.iter().enumerate().all(|(k, &c)| {
+            c > PLAN_CLEARANCE
+                || (c > 0.002 && k <= SAMPLES / 4 && c >= first - 0.002)
+                || (c > 0.002 && k >= SAMPLES * 3 / 4 && c >= last - 0.002)
+        })
+    }
+
+    /// Largest modelled gravity torque along a straight joint-space path.
+    fn path_load(&self, from: [f64; 3], to: [f64; 3]) -> f64 {
+        (0..=8)
+            .map(|k| {
+                let s = k as f64 / 8.0;
+                self.model.pitch_load([0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * s))
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Moves motors 2, 3, 4 to the given angles. Candidate routes (straight, through the
+    /// upright hub pose, forearm-up first then the hub) are checked against the table and the
+    /// arm with the model; the clear route with the smallest gravity load is taken.
+    async fn goto_pitch(&mut self, target: [f64; 3]) -> CalResult<()> {
+        let now = [self.q(J2).unwrap_or(0.0), self.q(J3).unwrap_or(0.0), self.q(J4).unwrap_or(0.0)];
+        let up = [now[0], now[1], self.model.clamp_angle(J4, -FRAC_PI_2 - now[0] - now[1], deg(3.0))];
+        let routes: [Vec<[f64; 3]>; 3] = [vec![target], vec![HUB_POSE, target], vec![up, HUB_POSE, target]];
+        let mut best: Option<(f64, &Vec<[f64; 3]>)> = None;
+        for route in &routes {
+            let mut from = now;
+            let mut load = 0.0f64;
+            let mut clear = true;
+            for leg in route {
+                clear &= self.path_is_clear(from, *leg);
+                load = load.max(self.path_load(from, *leg));
+                from = *leg;
+            }
+            if clear && best.as_ref().is_none_or(|b| load < b.0 - 0.02) {
+                best = Some((load, route));
+            }
+        }
+        let Some((_, route)) = best else {
+            info!(
+                "No clear path from {:?} to {:?} (deg)",
+                now.map(|v| v.to_degrees().round()),
+                target.map(|v| v.to_degrees().round())
+            );
+            return Err("No clear path for the planned pose (table or arm in the way)".into());
+        };
+        for leg in route.clone() {
+            let targets = [(J2, self.u_for(J2, leg[0])), (J3, self.u_for(J3, leg[1])), (J4, self.u_for(J4, leg[2]))];
+            if !self.move_joints(&targets, MOVE_SPEED).await? {
+                return Err("Could not reach a planned pose (a motor stalled on the way)".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Goes to the balanced pose for the present angle of `master`, then sweeps the master to
+    /// its predicted stop while the other two pitch motors keep the arm balanced.
+    async fn planned_stop(&mut self, master: usize, dir: i64) -> CalResult<()> {
+        let pose = self.tables[master - 1].pose(self.q(master).ok_or("angle not known")?);
+        self.goto_pitch(pose).await?;
+        self.find_predicted_stop(master, dir, Coupling::Balanced).await
+    }
+
+    // ───────────────────────── sequence ─────────────────────────
+
+    async fn sequence(&mut self) -> CalResult<Vec<(u8, u16, u16)>> {
+        self.cal.next_step("Holding all motors").await?;
+        self.prepare().await?;
+
+        // The gripper is free in any pose. On a leader it also serves as the strength test.
+        self.cal.next_step("Motor 8: finding both ends (gripper)").await?;
+        self.calibrate_free(J8).await?;
+        self.check_strength().await?;
+        self.centre_free(J8).await?;
+
+        self.cal.next_step("Standing up").await?;
+        self.stand_up().await?;
+
+        // Wrist: free while the forearm points up.
+        for (j, name) in [(J7, "wrist roll"), (J5, "forearm roll"), (J6, "wrist pitch")] {
+            self.cal.next_step(&format!("Motor {}: finding both ends ({})", j + 1, name)).await?;
+            self.calibrate_free(j).await?;
+            self.centre_free(j).await?;
+        }
+
+        self.cal.next_step("Motor 4: finding the first end").await?;
+        self.stand_up().await?;
+        self.forearm_up().await?;
+        self.first_stop_of_forearm().await?;
+
+        self.cal.next_step("Motor 3: finding the first end").await?;
+        self.first_stop_of_motor3().await?;
+
+        self.cal.next_step("Motor 4: finding the second end").await?;
+        if self.j[J4].u_max.is_none() {
+            self.planned_stop(J4, 1).await?;
+        } else if self.j[J4].u_min.is_none() {
+            self.planned_stop(J4, -1).await?;
+        }
+
+        self.cal.next_step("Motor 3: finding the second end").await?;
+        if self.j[J3].u_max.is_none() {
+            self.planned_stop(J3, 1).await?;
+        }
+
+        self.cal.next_step("Motor 2: finding both ends").await?;
+        self.stops_of_motor2().await?;
+
+        self.cal.next_step("Motor 1: finding both ends").await?;
+        self.goto_pitch(HUB_POSE).await?;
+        self.calibrate_free(J1).await?;
+        self.centre_free(J1).await?;
+        self.recheck_wrist_pitch().await?;
+
+        self.cal.next_step("Moving to the rest pose").await?;
+        self.rest_pose().await?;
+
+        self.cal.next_step("Finalizing all motors").await?;
+        let mut arcs = Vec::new();
+        for j in 0..JOINTS {
+            let (Some(min), Some(max)) = (self.j[j].u_min, self.j[j].u_max) else {
+                return Err(format!("Motor {}: range not complete", j + 1).into());
+            };
+            if !self.check_span(j, max - min)? {
+                return Err(format!("Motor {}: range {} is shorter than expected", j + 1, max - min).into());
+            }
+            arcs.push((j as u8 + 1, min.rem_euclid(4096) as u16, max.rem_euclid(4096) as u16));
+        }
+        Ok(arcs)
+    }
+
+    /// Reads the supply, fixes protection settings that would stop the run, then holds.
+    async fn prepare(&mut self) -> CalResult<()> {
+        let all: Vec<usize> = (0..JOINTS).collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.j.iter().all(|j| j.seen && j.voltage > 3.0) {
+            self.refresh().await?;
+            if Instant::now() > deadline {
+                return Err("Not all 8 motors report their state".into());
+            }
+        }
+        let voltage = self.j.iter().map(|j| j.voltage).sum::<f64>() / JOINTS as f64;
+        self.supply = voltage;
+        for j in 0..JOINTS {
+            self.initial_torque[j] = self.j[j].torque_on;
+        }
+        let leader = voltage < LEADER_MAX_VOLTAGE;
+        info!("Supply {:.1} V -> {} torque table", voltage, if leader { "leader" } else { "follower" });
+        self.leader = leader;
+        // A leader below about 6 V cannot be trusted to lift its own arm, and the strength
+        // test below rests on an estimated torque formula. Stop before anything is written
+        // or moved: the stop positions do not depend on the supply, so calibrate at 7 V.
+        if leader && voltage < MIN_LEADER_VOLTAGE {
+            return Err(self.too_weak(
+                J2,
+                &format!("leader arms are calibrated at {:.0} V or more", MIN_LEADER_VOLTAGE),
+            ));
+        }
+        if leader {
+            self.model = ArmModel::new(ArmVariant::Leader);
+            self.limit = LEADER_LIMITS;
+            self.hold = LEADER_LIMITS;
+            self.limit_cap = LEADER_LIMIT_CAP;
+        }
+        self.tables = PITCH.iter().map(|&m| self.model.balance_table(m)).collect();
+
+        // Settings that would break the run. Written only when needed; FreezeCalibration
+        // writes the standard values again at the end.
+        let overload = if leader { 100 } else { 80 };
+        for j in 0..JOINTS {
+            self.ensure_eeprom(j, EepromRegister::Mode, 0, |v| v == 0).await?;
+            self.ensure_eeprom(j, EepromRegister::MinAngleLimit, 0, |v| v == 0).await?;
+            self.ensure_eeprom(j, EepromRegister::MaxAngleLimit, 4095, |v| v == 4095).await?;
+            self.ensure_eeprom(j, EepromRegister::ProtectionCurrent, 500, |v| v >= 400).await?;
+            self.ensure_eeprom(j, EepromRegister::OverloadTorque, overload, move |v| v >= overload).await?;
+        }
+        // A motor whose present position reads close to 0 or 4095 gets a new offset first
+        // (see FRAME_MARGIN).
+        self.wait_fresh(&all).await?;
+        for j in 0..JOINTS {
+            let edge = self.margin(j) + 60;
+            if !(edge..=4095 - edge).contains(&self.j[j].displayed) {
+                self.rewrite_offset(j, 2048).await?;
+            }
+        }
+
+        // Hold: goal = present, then torque on. Nothing may drop. (Motors that were already
+        // holding keep holding during the settings above.) Writing the torque switch also
+        // clears an overload trip left from before.
+        self.ignore_errors = true;
+        self.wait_fresh(&all).await?;
+        // Motors that hold comfortably keep their goal (a new goal at the sagged position
+        // would let them sag once more). Motors without torque, motors that are straining or
+        // in a protection trip, and motors whose goal is far away are re-started at their
+        // present position: torque off, goal = present, torque on. The short torque-off makes
+        // the servo forget where its old move was heading, so it cannot run off when the
+        // torque limit is raised below.
+        let restart: Vec<usize> = all
+            .iter()
+            .copied()
+            .filter(|&j| {
+                let m = &self.j[j];
+                !m.torque_on || m.error || m.load.abs() > 300 || (m.goal - m.displayed).abs() > 40
+            })
+            .collect();
+        let off: Vec<(u8, Vec<u8>)> =
+            restart.iter().filter(|&&j| self.j[j].torque_on).map(|&j| (j as u8 + 1, vec![0])).collect();
+        self.cal.sync_write(RamRegister::TorqueEnable.address(), &off).await?;
+        let values: Vec<(u8, Vec<u8>)> =
+            restart.iter().map(|&j| (j as u8 + 1, (self.j[j].displayed as u16).to_le_bytes().to_vec())).collect();
+        self.cal.sync_write(RamRegister::GoalPosition.address(), &values).await?;
+        let on: Vec<(u8, Vec<u8>)> = all.iter().map(|&j| (j as u8 + 1, vec![1])).collect();
+        self.cal.sync_write(RamRegister::TorqueEnable.address(), &on).await?;
+        for j in 0..JOINTS {
+            self.set_speed(j, SWEEP_SPEED).await?;
+            self.cal
+                .send_write_verified(j as u8 + 1, RamRegister::Acc.address(), vec![ACCELERATION])
+                .await?;
+            self.set_limit(j, self.hold[j]).await?;
+        }
+        self.wait_fresh(&all).await?;
+        self.pause(300).await?;
+        self.ignore_errors = false;
+        self.wait_fresh(&all).await?;
+
+        Ok(())
+    }
+
+    /// Motors 4, 3, 2 uphill until balanced: compact arm, forearm up.
+    ///
+    /// The light end goes first (forearm, then motor 3), so by the time the shoulder has to
+    /// lift, the weight sits close to its axis. A shoulder that is at its limit keeps its
+    /// place (or sinks slowly onto its support) while the others fold; it gets another try in
+    /// the next round.
+    async fn stand_up(&mut self) -> CalResult<()> {
+        if self.column_is_weak().await? {
+            info!("Motor 2 is at its torque limit just holding the arm; folding the arm first");
+        }
+        let mut last = [Raise::Balanced; JOINTS];
+        for round in 0..4 {
+            let mut settled = true;
+            for j in [J4, J3, J2] {
+                self.wait_fresh(&[j]).await?;
+                let before = self.j[j].u;
+                let mut result = self.raise(j).await?;
+                info!("Stand up round {}: motor {} -> {:?}", round + 1, j + 1, result);
+                if matches!(result, Raise::HolderWeak(_)) {
+                    // A torque peak of a holding motor while this one moved: look again later.
+                    result = Raise::Balanced;
+                    settled = false;
+                }
+                if matches!(result, Raise::Weak | Raise::Stuck) {
+                    settled = false;
+                }
+                settled &= (self.j[j].u - before).abs() < 80;
+                last[j] = result;
+            }
+            if settled {
+                break;
+            }
+        }
+        if matches!(last[J2], Raise::Weak) {
+            return Err(self.too_weak(J2, "it cannot lift the arm even when the arm is folded"));
+        }
+        for j in [J2, J4] {
+            if !matches!(last[j], Raise::Balanced | Raise::BlockedUp(_)) {
+                return Err(format!(
+                    "Motor {}: cannot lift the arm off its support ({:?}); free the arm and start again",
+                    j + 1,
+                    last[j]
+                )
+                .into());
+            }
+        }
+        // Cross-check with the plain holding load: a balanced arm needs little torque to stay.
+        self.pause(500).await?;
+        for j in [J2, J4] {
+            if last[j] != Raise::Balanced {
+                continue;
+            }
+            let mut load = 0.0;
+            for _ in 0..3 {
+                self.wait_fresh(&[j]).await?;
+                load += self.j[j].load.abs() as f64 / 3.0;
+            }
+            if load > 400.0 * self.hold[j] {
+                return Err(format!(
+                    "Motor {}: the arm does not balance (holding load {:.0} %); free the arm and start again",
+                    j + 1,
+                    load / 10.0
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Time one run of the (already calibrated, weightless) gripper motor through the middle
+    /// half of the way to `target` with a given torque limit. Returns steps per second.
+    async fn timed_run(&mut self, j: usize, target: i64, limit: f64) -> CalResult<f64> {
+        self.set_limit(j, limit).await?;
+        self.wait_fresh(&[j]).await?;
+        let start = self.j[j].u;
+        let dir = (target - start).signum();
+        let (a, b) = (start + (target - start) / 4, start + (target - start) * 3 / 4);
+        self.set_goals(&[(j, target)]).await?;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        // Timed with the stamps of the position samples themselves.
+        let mut first: Option<(u64, i64)> = None;
+        loop {
+            self.wait_fresh(&[j]).await?;
+            let (stamp, u) = (self.j[j].stamp, self.j[j].u);
+            match first {
+                None if (u - a) * dir >= 0 => first = Some((stamp, u)),
+                Some((t0, u0)) if (u - b) * dir >= 0 => {
+                    let seconds = stamp.saturating_sub(t0) as f64 * 1e-9;
+                    return Ok((u - u0).abs() as f64 / seconds.max(1e-3));
+                }
+                _ => {}
+            }
+            if Instant::now() > deadline {
+                return Err(format!("Motor {}: did not move in the strength test", j + 1).into());
+            }
+        }
+    }
+
+    /// Strength check of a leader arm, before anything heavy moves.
+    ///
+    /// The gripper motor carries no weight, so its speed at a given duty shows the no-load
+    /// speed of this motor type at this supply (two runs with different torque limits; the
+    /// friction cancels in the difference). No-load speed and supply voltage give the gear
+    /// ratio and with it the stall torque. If that is below what the shoulder needs, the run
+    /// ends here with a clear message and the arm is left as it was found - much better
+    /// than a shoulder that gives way half way up.
+    async fn check_strength(&mut self) -> CalResult<()> {
+        if !self.leader {
+            return Ok(());
+        }
+        let (lo, hi) = self.range(J8).ok_or("gripper range not known")?;
+        let (near, far) = (lo + (hi - lo) * 12 / 100, hi - (hi - lo) * 12 / 100);
+        self.ensure_frame(J8, lo, hi).await?;
+        self.move_joints(&[(J8, near)], 700.0).await?;
+        let id = J8 as u8 + 1;
+        self.cal.send_write_verified(id, RamRegister::Acc.address(), vec![0]).await?;
+        self.set_speed(J8, 3400).await?;
+        let slow = self.timed_run(J8, far, 0.22).await;
+        self.pause(300).await?;
+        let fast = self.timed_run(J8, near, 0.34).await;
+        self.cal.send_write_verified(id, RamRegister::Acc.address(), vec![ACCELERATION]).await?;
+        self.set_speed(J8, SWEEP_SPEED).await?;
+        self.set_limit(J8, self.hold[J8]).await?;
+        let (slow, fast) = (slow?, fast?);
+        let no_load = (fast - slow) / 0.12 / TICKS_PER_RAD; // rad/s at 100 % duty
+        if no_load < 1.0 {
+            log::warn!("Strength test not conclusive (speeds {:.0} and {:.0} steps/s)", slow, fast);
+            return Ok(());
+        }
+        log::debug!("Strength test speeds: {:.0} and {:.0} steps/s", slow, fast);
+        let stall = STALL_TORQUE_FACTOR * self.supply * self.supply / no_load;
+        self.stall_estimate = Some(stall);
+        info!(
+            "Strength test: no-load speed {:.1} rad/s at {:.1} V -> about {:.2} N*m stall torque",
+            no_load, self.supply, stall
+        );
+        if stall * self.hold[J2] < MIN_COLUMN_TORQUE {
+            // Leave the arm as it was found.
+            self.move_joints(&[(J8, (lo + hi) / 2)], 700.0).await?;
+            for j in 0..JOINTS {
+                if !self.initial_torque[j] {
+                    self.cal.set_torque(j as u8 + 1, 0).await?;
+                }
+            }
+            return Err(self.too_weak(
+                J2,
+                &format!("about {:.2} N*m, the shoulder needs {:.2} N*m", stall * self.hold[J2], MIN_COLUMN_TORQUE),
+            ));
+        }
+        Ok(())
+    }
+
+    /// True when motor 2 needs (almost) its whole torque limit just to hold the arm at rest.
+    async fn column_is_weak(&mut self) -> CalResult<bool> {
+        self.pause(700).await?;
+        let mut sum = 0.0;
+        for _ in 0..3 {
+            self.wait_fresh(&[J2]).await?;
+            sum += self.j[J2].load.abs() as f64 / 3.0;
+        }
+        Ok(sum >= 850.0 * self.hold[J2])
+    }
+
+    /// Second look at the wrist pitch stops (motor 6), now in the upright hub pose where the
+    /// model says the gripper is clear of everything. The first measurement was taken before
+    /// the arm pose was known; if the gripper touched something close to a stop then, the
+    /// range came out a little short without failing the span check. An obstacle can only
+    /// shorten a range, so the wider reading wins.
+    async fn recheck_wrist_pitch(&mut self) -> CalResult<()> {
+        let (Some(lo), Some(hi)) = (self.j[J6].u_min, self.j[J6].u_max) else {
+            return Ok(());
+        };
+        let reach = 2 * SPAN_TOLERANCE as i64;
+        for (dir, expected) in [(-1, lo), (1, hi)] {
+            self.wait_fresh(&[J6]).await?;
+            let travel = ((expected - self.j[J6].u) * dir).max(0) + reach;
+            self.slow_at = Some(expected);
+            let swept = self.sweep(J6, dir, travel, Coupling::None).await;
+            self.slow_at = None;
+            let (hit, u) = swept?;
+            if !hit {
+                return Err("Motor 6: the stop was not found again; the first measurement was wrong".into());
+            }
+            if (u - expected) * dir > 8 {
+                info!("Motor 6: stop corrected by {} steps", (u - expected).abs());
+                if dir < 0 {
+                    self.j[J6].u_min = Some(u);
+                } else {
+                    self.j[J6].u_max = Some(u);
+                }
+            } else if (expected - u) * dir > reach {
+                return Err("Motor 6: something blocks the wrist in the upright pose".into());
+            }
+        }
+        self.centre_free(J6).await
+    }
+
+    /// Puts a calibrated wrist/base joint to its straight position.
+    async fn centre_free(&mut self, j: usize) -> CalResult<()> {
+        let (lo, hi) = self.range(j).ok_or("range not known")?;
+        let target = match j {
+            J8 | J1 => (lo + hi) / 2,
+            _ => self.u_for(j, 0.0).clamp(lo + 40, hi - 40),
+        };
+        self.move_joints(&[(j, target)], 700.0).await?;
+        Ok(())
+    }
+
+    /// Forearm vertical with room to move on both sides of motor 4.
+    async fn forearm_up(&mut self) -> CalResult<()> {
+        for _ in 0..3 {
+            match self.raise(J4).await? {
+                Raise::Balanced => return Ok(()),
+                Raise::BlockedUp(dir) => {
+                    // Vertical is beyond this stop. Record the stop, then turn motor 3 (or 2)
+                    // so that vertical comes inside the range of motor 4.
+                    let (hit, u) = self.sweep(J4, dir, 400, Coupling::None).await?;
+                    if hit {
+                        self.set_stop(J4, dir, u);
+                    }
+                    let shift = (deg(50.0) * TICKS_PER_RAD) as i64;
+                    let u3 = self.j[J3].u;
+                    let u4 = self.j[J4].u;
+                    self.move_joints(&[(J4, u4 - dir * shift)], MOVE_SPEED).await?;
+                    if !self.move_joints(&[(J3, u3 + dir * shift)], MOVE_SPEED).await? {
+                        let rest = u3 + dir * shift - self.j[J3].u;
+                        let u2 = self.j[J2].u;
+                        self.move_joints(&[(J2, u2 + rest)], MOVE_SPEED).await?;
+                    }
+                }
+                other => return Err(format!("Motor 4: cannot bring the forearm up ({:?})", other).into()),
+            }
+        }
+        Err("Motor 4: cannot bring the forearm up".into())
+    }
+
+    /// From "forearm up", one of the two stops of motor 4 is at most ~100 deg away and the
+    /// forearm stays above the horizontal on the way there.
+    async fn first_stop_of_forearm(&mut self) -> CalResult<()> {
+        if self.j[J4].u_min.is_some() || self.j[J4].u_max.is_some() {
+            return Ok(());
+        }
+        let up = self.j[J4].u;
+        let reach = (deg(112.0) * TICKS_PER_RAD) as i64;
+        for dir in [-1, 1] {
+            let (hit, u) = self.sweep_balanced(J4, dir, reach, Coupling::None).await?;
+            self.move_joints(&[(J4, up)], MOVE_SPEED).await?;
+            if hit {
+                self.set_stop(J4, dir, u);
+                return Ok(());
+            }
+        }
+        Err("Motor 4: no stop within reach of the upright forearm; is the arm standing on a level table?".into())
+    }
+
+    /// Motor 3 backwards to its stop while motor 4 turns the other way (forearm stays up).
+    /// With the plumb line of the forearm this also gives the angle of motor 2.
+    async fn first_stop_of_motor3(&mut self) -> CalResult<()> {
+        self.forearm_up().await?;
+        let (lo4, hi4) = self.range(J4).ok_or("motor 4 range not known")?;
+        self.ensure_frame(J4, lo4, hi4).await?;
+        self.wait_fresh(&[J2, J3, J4]).await?;
+        let (u2_0, u3_0, u4_0) = (self.j[J2].u, self.j[J3].u, self.j[J4].u);
+        if self.j[J3].u_min.is_none() {
+            let cap = self.model.span_ticks(J3) as i64 + 200;
+            let coupling = Coupling::Counter { slave: J4, master0: u3_0, slave0: u4_0, spill: None };
+            let (hit, u) = self.sweep_balanced(J3, -1, cap, coupling).await?;
+            if !hit {
+                return Err("Motor 3: no stop found".into());
+            }
+            self.set_stop(J3, -1, u);
+        }
+        if self.j[J2].anchor.is_none() {
+            // Forearm direction: vertical at the start, then turned by motors 2, 3 and 4.
+            let turned = ((self.j[J2].u - u2_0) + (self.j[J3].u - u3_0) + (self.j[J4].u - u4_0)) as f64
+                / TICKS_PER_RAD;
+            let alpha = -FRAC_PI_2 + turned;
+            let q2 = alpha - self.q(J4).ok_or("motor 4 angle not known")? - self.q(J3).ok_or("motor 3 angle not known")?;
+            let jd = self.model.joints[J2];
+            if q2 < jd.lower - deg(20.0) || q2 > jd.upper + deg(20.0) {
+                return Err(format!(
+                    "Motor 2: estimated angle {:.0} deg is impossible; is the arm standing on a level table?",
+                    q2.to_degrees()
+                )
+                .into());
+            }
+            self.j[J2].anchor = Some((self.j[J2].u, q2.clamp(jd.lower, jd.upper)));
+            info!("Motor 2: estimated angle {:.1} deg", q2.to_degrees());
+        }
+        Ok(())
+    }
+
+    async fn stops_of_motor2(&mut self) -> CalResult<()> {
+        if self.j[J2].u_min.is_some() && self.j[J2].u_max.is_some() {
+            return Ok(());
+        }
+        let (lo, hi) = self.range(J2).ok_or("motor 2 angle not known")?;
+        self.ensure_frame(J2, lo - 250, hi + 250).await?;
+        let pose = self.tables[J2 - 1].pose(self.q(J2).ok_or("motor 2 angle not known")?);
+        self.goto_pitch(pose).await?;
+        // First stop: only an estimate of the angle exists, so accept the stop within 25 deg
+        // of where it should be.
+        let travel = (lo - self.j[J2].u).abs() + (deg(25.0) * TICKS_PER_RAD) as i64;
+        let (hit, u) = self.sweep(J2, -1, travel, Coupling::Balanced).await?;
+        if !hit {
+            return Err("Motor 2: no stop found where the plumb line says it should be".into());
+        }
+        if (u - lo).abs() as f64 > deg(25.0) * TICKS_PER_RAD {
+            info!("Motor 2: stalled {} steps before the expected stop", u - lo);
+            if self.raise_limit(J2).await? {
+                let (hit2, u2) = self.sweep(J2, -1, travel, Coupling::Balanced).await?;
+                if hit2 && (u2 - lo).abs() as f64 <= deg(25.0) * TICKS_PER_RAD {
+                    self.j[J2].anchor = None;
+                    self.set_stop(J2, -1, u2);
+                    return self.find_predicted_stop(J2, 1, Coupling::Balanced).await;
+                }
+            }
+            return Err(self.too_weak(J2, "it stalls before its back stop"));
+        }
+        self.j[J2].anchor = None;
+        self.set_stop(J2, -1, u);
+        self.find_predicted_stop(J2, 1, Coupling::Balanced).await
+    }
+
+    /// The pose the old script ends in: motor 2 at 1 %, motor 3 at 50 %, motor 4 at 95 % of
+    /// their ranges. The arm lies folded on its own stops, so it stays put when the freeze
+    /// command resets the motors (torque off).
+    async fn rest_pose(&mut self) -> CalResult<()> {
+        let at = |m: &ArmModel, j: usize, f: f64| m.joints[j].lower + f * m.joints[j].span();
+        let q2 = at(&self.model, J2, 0.01);
+        self.goto_pitch(HUB_POSE).await?;
+        // Lay the column back along the balance table, then fold the forearm over it.
+        for k in 1..=4 {
+            let pose = self.tables[J2 - 1].pose(q2 * k as f64 / 4.0);
+            self.goto_pitch(pose).await?;
+        }
+        self.goto_pitch([q2, at(&self.model, J3, 0.5), at(&self.model, J4, 0.95)]).await?;
+        // Lower the gripper until it is just above the table / base, so it has nowhere to
+        // drop to when the torque goes off.
+        let mut q = self.q_all();
+        let mut park = q[J6];
+        let top = self.model.joints[J6].upper - deg(4.0);
+        // The folded arm is already close to itself; only stop when the gripper gets closer.
+        let floor = self.model.clearance(&q).min(0.006) - 0.001;
+        while park + deg(2.0) < top {
+            q[J6] = park + deg(2.0);
+            if self.model.clearance(&q) < floor {
+                break;
+            }
+            park += deg(2.0);
+        }
+        self.move_joints(&[(J6, self.u_for(J6, park))], MOVE_SPEED).await?;
+        Ok(())
+    }
+}
