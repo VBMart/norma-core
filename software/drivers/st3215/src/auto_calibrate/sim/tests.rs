@@ -10,6 +10,7 @@ use crate::auto_calibrate::elrobot_model::JOINTS;
 
 const FOLLOWER: usize = 0;
 const LEADER_7V_191: usize = 1;
+const LEADER_7V_147: usize = 2;
 const LEADER_5V_191: usize = 3;
 const LEADER_5V_147: usize = 4;
 
@@ -19,6 +20,7 @@ fn trial(seed: u64, profile: usize, start: Start, algo: Algo) -> Trial {
         profile,
         start,
         algo,
+        model: SimModel::Simple,
         pessimistic_offset: false,
         stop_after_s: None,
     }
@@ -98,14 +100,16 @@ fn sim_offset_register_shifts_the_displayed_position() {
 
 // ───────────── fixed trials (CI) ─────────────
 
-#[test]
-fn elrobot_sim_any_pose_follower_from_held_pose() {
-    assert_pass(trial(80_000, FOLLOWER, Start::RandomHeld, Algo::AnyPose));
-}
+// Every start is torque off, with the arm lying on the table (see `Start`).
 
 #[test]
 fn elrobot_sim_any_pose_follower_from_resting_pose() {
     assert_pass(trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose));
+}
+
+#[test]
+fn elrobot_sim_any_pose_follower_from_another_resting_pose() {
+    assert_pass(trial(80_010, FOLLOWER, Start::RandomResting, Algo::AnyPose));
 }
 
 #[test]
@@ -114,8 +118,70 @@ fn elrobot_sim_any_pose_follower_from_folded_rest_pose() {
 }
 
 #[test]
-fn elrobot_sim_any_pose_leader_7v() {
-    assert_pass(trial(80_001, LEADER_7V_191, Start::RandomHeld, Algo::AnyPose));
+fn elrobot_sim_any_pose_leader_7v_191() {
+    assert_pass(trial(80_001, LEADER_7V_191, Start::RandomResting, Algo::AnyPose));
+}
+
+#[test]
+fn elrobot_sim_any_pose_leader_7v_147() {
+    assert_pass(trial(80_002, LEADER_7V_147, Start::RandomResting, Algo::AnyPose));
+}
+
+#[test]
+fn elrobot_sim_any_pose_follower_on_the_check_model() {
+    // The same start as the first fixed trial, on the detailed check model (stage 2).
+    let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+    t.model = SimModel::Check;
+    assert_pass(t);
+}
+
+#[test]
+fn elrobot_sim_any_pose_swinging_leader_does_not_fake_a_stop() {
+    // Two 7 V 1:147 leader starts on the check model where the old "no progress" stall test
+    // took the turning point of a swing for the forward stop of motor 2 and saved a range
+    // that was 59 and 79 steps short, without any error.
+    for seed in [80_027, 80_207] {
+        let mut t = trial(seed, LEADER_7V_147, Start::RandomResting, Algo::AnyPose);
+        t.model = SimModel::Check;
+        let o = run_trial(&t);
+        assert!(!o.reasons.iter().any(|r| r.starts_with("wrong arc")), "seed {}: {:?}", seed, o.reasons);
+        assert!(o.pass, "seed {}: {:?}", seed, o.reasons);
+        assert!(o.max_error_ticks <= ARC_TOLERANCE_TICKS);
+    }
+}
+
+#[test]
+fn elrobot_sim_any_pose_leader_shoulder_does_not_fall_while_standing_up() {
+    // Two 7 V 1:147 leader starts on the check model where the shoulder (motor 2) fell while
+    // the arm stood up. 80447: motor 3 stepped 30 deg away from its stop, the weight moved
+    // forward and the shoulder "gave way" at its torque limit. 80422: the forearm moved back
+    // up after its first stop without the shoulder being re-balanced.
+    for seed in [80_447, 80_422] {
+        let mut t = trial(seed, LEADER_7V_147, Start::RandomResting, Algo::AnyPose);
+        t.model = SimModel::Check;
+        let o = run_trial(&t);
+        assert!(!o.fell, "seed {}: {:?}", seed, o.reasons);
+        assert!(!o.reasons.iter().any(|r| r.starts_with("wrong arc")), "seed {}: {:?}", seed, o.reasons);
+        assert!(o.raised_without_load.is_empty(), "seed {}: left raised on {:?}", seed, o.raised_without_load);
+        // 80447 calibrates. 80422 starts wedged on the table and may end with the clean
+        // "cannot lift the arm off its support" error; it must not fall either way.
+        if seed == 80_447 {
+            assert!(o.pass, "seed {}: {:?}", seed, o.reasons);
+        }
+    }
+}
+
+#[test]
+fn elrobot_sim_check_model_is_deterministic() {
+    // Same seed, same run: bus faults, spread and noise all come from the seed.
+    let mut t = trial(80_010, LEADER_7V_191, Start::RandomResting, Algo::AnyPose);
+    t.model = SimModel::Check;
+    t.stop_after_s = Some(25);
+    let (a, b) = (run_trial(&t), run_trial(&t));
+    assert_eq!(a.reasons, b.reasons);
+    assert_eq!(a.time_s, b.time_s);
+    assert_eq!(a.max_table_force, b.max_table_force);
+    assert_eq!(a.max_stop_torque, b.max_stop_torque);
 }
 
 #[test]
@@ -123,7 +189,7 @@ fn elrobot_sim_any_pose_5v_leaders_stop_before_moving() {
     // Leaders are calibrated at 7 V. At 5 V (either gear) the run must end at once, before
     // anything moves, with the clear "calibrate at 7 V" message, and nothing may fall.
     for profile in [LEADER_5V_191, LEADER_5V_147] {
-        for (seed, start) in [(80_004, Start::RandomHeld), (80_009, Start::RandomResting)] {
+        for (seed, start) in [(80_004, Start::RandomResting), (80_009, Start::RandomResting), (70_003, Start::RestPose)] {
             let o = run_trial(&trial(seed, profile, start, Algo::AnyPose));
             assert!(o.early_stop, "profile {}: {:?}", profile, o.reasons);
             assert!(!o.fell);
@@ -163,29 +229,142 @@ fn elrobot_sim_old_script_runs_in_the_simulator() {
 // ───────────── debugging and Monte Carlo ─────────────
 
 /// One trial chosen by environment variables, for debugging:
-/// `SIM_SEED`, `SIM_PROFILE` (0..4), `SIM_START` (0 rest, 1 held, 2 resting), `SIM_ALGO` (0 old,
-/// 1 new), `SIM_PESSIMISTIC=1`, `SIM_STOP=<seconds>` (press Stop then), plus `SIM_LOG`,
+/// `SIM_SEED`, `SIM_PROFILE` (0..4), `SIM_START` (0 folded rest pose, 1 random resting), `SIM_ALGO` (0 old,
+/// 1 new), `SIM_PESSIMISTIC=1`, `SIM_STOP=<seconds>` (press Stop then), `SIM_MODEL=1` (check model), plus `SIM_LOG`,
 /// `SIM_VERBOSE`, `SIM_TRACE=<seconds>`.
 #[test]
 #[ignore]
 fn elrobot_sim_single() {
     init_log();
-    let start = [Start::RestPose, Start::RandomHeld, Start::RandomResting][env_num("SIM_START", 1) as usize];
+    let start = [Start::RestPose, Start::RandomResting][env_num("SIM_START", 1).min(1) as usize];
     let algo = if env_num("SIM_ALGO", 1) == 0 { Algo::Old } else { Algo::AnyPose };
     let mut t = trial(env_num("SIM_SEED", 1), env_num("SIM_PROFILE", 0) as usize, start, algo);
     t.pessimistic_offset = env_num("SIM_PESSIMISTIC", 0) == 1;
     t.stop_after_s = std::env::var("SIM_STOP").ok().and_then(|v| v.parse().ok());
+    if env_num("SIM_MODEL", 0) == 1 {
+        // `SIM_CHECK_OFF=coupling,spread,...` switches parts of the check model off.
+        let off = std::env::var("SIM_CHECK_OFF").unwrap_or_default();
+        let mut cfg = super::check::CheckConfig::full();
+        for part in off.split(',').filter(|p| !p.is_empty()) {
+            match part {
+                "coupling" => cfg.coupling = false,
+                "spread" => cfg.spread = false,
+                "backlash" => cfg.backlash = false,
+                "elasticity" => cfg.elasticity = false,
+                "bus" => cfg.bus_faults = false,
+                "quirks" => cfg.servo_quirks = false,
+                "table_friction" => cfg.table_friction = false,
+                other => panic!("unknown part {}", other),
+            }
+        }
+        t.model = if off.is_empty() { SimModel::Check } else { SimModel::CheckWith(cfg) };
+    }
+    let started = std::time::Instant::now();
     let o = run_trial(&t);
     println!("{:#?}", o);
+    println!("wall time {:.1} s", started.elapsed().as_secs_f64());
+}
+
+/// Records follower runs for the animation page, one JSON file per run:
+/// `SIM_RECORD_DIR=<dir> cargo test -p st3215 --release elrobot_sim_record -- --ignored --nocapture`
+/// `SIM_RECORD_RUNS=seed:start,...` (start 0 folded rest pose, 1 random resting) picks other runs.
+#[test]
+#[ignore]
+fn elrobot_sim_record() {
+    let dir = std::env::var("SIM_RECORD_DIR").unwrap_or_else(|_| "/tmp/elrobot-anim".to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    let starts = [Start::RestPose, Start::RandomResting];
+    let runs: Vec<(u64, Start)> = match std::env::var("SIM_RECORD_RUNS") {
+        Ok(v) => v
+            .split(',')
+            .filter_map(|p| {
+                let (s, k) = p.split_once(':')?;
+                Some((s.trim().parse().ok()?, starts[k.trim().parse::<usize>().ok()?.min(1)]))
+            })
+            .collect(),
+        Err(_) => vec![
+            (70_000, Start::RestPose),
+            (80_000, Start::RandomResting),
+            (80_005, Start::RandomResting),
+            (80_010, Start::RandomResting),
+        ],
+    };
+    let model = crate::auto_calibrate::elrobot_model::ArmModel::new(
+        crate::auto_calibrate::elrobot_model::ArmVariant::Follower,
+    );
+    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    let list = |v: &[String]| format!("[{}]", v.join(","));
+    for (seed, start) in runs {
+        let t = trial(seed, FOLLOWER, start, Algo::AnyPose);
+        let (o, rec, arcs) = record_trial(&t, 0.1);
+        let fr = &rec.frames;
+        let num = |x: f64| {
+            let s = format!("{:.1}", x);
+            s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
+        };
+        let json = format!(
+            "{{\"seed\":{},\"start\":{},\"supply\":\"follower 12V 1:345\",\"pass\":{},\"reasons\":{},\
+             \"time_s\":{},\"max_error_steps\":{},\"offset_writes\":{},\"period\":{},\
+             \"radii\":{},\"bodies\":{},\"phases\":{},\"arcs\":{},\
+             \"t\":{},\"ends\":{},\"joints\":{},\"duty\":{},\"on\":{},\"phase\":{},\"contact\":{}}}",
+            seed,
+            quote(&format!("{:?}", start)),
+            o.pass,
+            list(&o.reasons.iter().map(|r| quote(r)).collect::<Vec<_>>()),
+            num(o.time_s),
+            num(o.max_error_ticks),
+            o.offset_writes,
+            rec.period,
+            list(&model.capsules.iter().map(|c| num(c.r * 1000.0)).collect::<Vec<_>>()),
+            list(&model.capsules.iter().map(|c| c.body.to_string()).collect::<Vec<_>>()),
+            list(&rec.phases.iter().map(|p| quote(p)).collect::<Vec<_>>()),
+            list(
+                &arcs
+                    .iter()
+                    .map(|a| format!("[{},{},{},{}]", a.0, a.1, num(a.2), num(a.3)))
+                    .collect::<Vec<_>>()
+            ),
+            list(&fr.iter().map(|f| num(f.t)).collect::<Vec<_>>()),
+            list(
+                &fr.iter()
+                    .map(|f| list(&f.ends.iter().flatten().map(|&v| num(v)).collect::<Vec<_>>()))
+                    .collect::<Vec<_>>()
+            ),
+            list(
+                &fr.iter()
+                    .map(|f| list(&f.joints.iter().flatten().map(|&v| num(v)).collect::<Vec<_>>()))
+                    .collect::<Vec<_>>()
+            ),
+            list(&fr.iter().map(|f| format!("{:?}", f.duty).replace(' ', "")).collect::<Vec<_>>()),
+            list(&fr.iter().map(|f| f.on.to_string()).collect::<Vec<_>>()),
+            list(&fr.iter().map(|f| f.phase.to_string()).collect::<Vec<_>>()),
+            list(&fr.iter().map(|f| num(f.contact)).collect::<Vec<_>>()),
+        );
+        let path = format!("{}/run-{}-{:?}.json", dir, seed, start);
+        std::fs::write(&path, json).unwrap();
+        println!(
+            "{}: pass={} {:.0} s, {} frames, worst error {:.1} steps, {:?}",
+            path, o.pass, o.time_s, fr.len(), o.max_error_ticks, o.reasons
+        );
+    }
 }
 
 fn random_trials(algo: Algo, count: usize, seed0: u64) -> Vec<Trial> {
     (0..count)
         .map(|i| {
-            let start = if (i / 5) % 2 == 0 { Start::RandomHeld } else { Start::RandomResting };
+            let start = Start::RandomResting;
             trial(seed0 + i as u64, i % 5, start, algo)
         })
         .collect()
+}
+
+/// The any-pose trials of the Monte-Carlo run: a tenth from the folded rest pose, the rest from
+/// random resting poses, the five supply profiles in turn.
+fn any_pose_trials(count: usize) -> Vec<Trial> {
+    let mut trials: Vec<Trial> =
+        (0..count / 10).map(|i| trial(70_000 + i as u64, i % 5, Start::RestPose, Algo::AnyPose)).collect();
+    trials.extend(random_trials(Algo::AnyPose, count - trials.len(), 80_000));
+    trials
 }
 
 /// The Monte-Carlo run. Not part of the normal test run:
@@ -206,9 +385,7 @@ fn elrobot_sim_monte_carlo() {
     let old_out = run_trials(&old);
     println!("{}", report("OLD fixed script (elrobot.rs)", &old, &old_out));
 
-    let mut new: Vec<Trial> =
-        (0..n_new / 10).map(|i| trial(70_000 + i as u64, i % 5, Start::RestPose, Algo::AnyPose)).collect();
-    new.extend(random_trials(Algo::AnyPose, n_new - new.len(), 80_000));
+    let new = any_pose_trials(n_new);
     let new_out = run_trials(&new);
     println!("{}", report("NEW any-pose algorithm (elrobot_any_pose.rs)", &new, &new_out));
 
@@ -257,5 +434,159 @@ fn elrobot_sim_monte_carlo() {
         for (t, o) in new.iter().zip(&new_out).filter(|(_, o)| !o.raised_without_load.is_empty()) {
             println!("RAISED seed={} profile={} motors {:?}", t.seed, t.profile, o.raised_without_load);
         }
+    }
+}
+
+/// The two-stage run. Stage 1 is the Monte-Carlo set of the any-pose algorithm on the simple
+/// model. Stage 2 repeats every trial that passed stage 1 (supply profiles that are meant to
+/// calibrate: follower 12 V and the two 7 V leaders) with the same seed on the check model, and
+/// lists every trial that flips from pass to fail.
+/// `SIM_PROGRESS=1 cargo test -p st3215 --release elrobot_sim_two_stage -- --ignored --nocapture`
+/// (`SIM_TRIALS`, default 1000, sets the size of stage 1; about 1.5 min + 3 min on 24 cores).
+#[test]
+#[ignore]
+fn elrobot_sim_two_stage() {
+    init_log();
+    let profiles = supply_profiles();
+    let mut stage1 = any_pose_trials(env_num("SIM_TRIALS", 1000) as usize);
+    // `SIM_PROFILES=2` (or `0,2`) keeps only those supply profiles: a quick look at one supply.
+    if let Ok(keep) = std::env::var("SIM_PROFILES") {
+        let keep: Vec<usize> = keep.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        stage1.retain(|t| keep.contains(&t.profile));
+    }
+    let out1 = run_trials_labelled(&stage1, Some("stage1"));
+    println!("{}", report("STAGE 1: any-pose algorithm on the simple model", &stage1, &out1));
+    for (t, o) in stage1.iter().zip(&out1).filter(|(t, o)| !o.pass && (t.profile <= LEADER_7V_147 || !o.early_stop)) {
+        println!("STAGE1 FAIL seed={} profile={} start={:?}: {:?}", t.seed, t.profile, t.start, o.reasons);
+    }
+    println!(
+        "stage 1: {} sent a wrong arc, {} failed runs left protection raised on a motor without load",
+        out1.iter().filter(|o| o.reasons.iter().any(|r| r.starts_with("wrong arc"))).count(),
+        out1.iter().filter(|o| !o.raised_without_load.is_empty()).count()
+    );
+
+    let stage2: Vec<Trial> = stage1
+        .iter()
+        .zip(&out1)
+        .filter(|(t, o)| o.pass && t.profile <= LEADER_7V_147)
+        .map(|(t, _)| Trial { model: SimModel::Check, ..*t })
+        .collect();
+    let started = std::time::Instant::now();
+    let out2 = run_trials_labelled(&stage2, Some("stage2"));
+    let wall = started.elapsed().as_secs_f64();
+    println!("{}", report("STAGE 2: the trials that passed stage 1, on the check model", &stage2, &out2));
+
+    // A lying arm can wedge one part against another near a joint; its own weight then gives
+    // a contact force above the pass limit before the run has started. Those flips are not
+    // caused by the calibration and are marked.
+    let at_rest = |o: &Outcome| {
+        o.reasons.iter().all(|r| r == "self force" || r == "table force")
+            && o.rest_contact_force >= 0.8 * o.max_table_force.max(o.max_self_force)
+    };
+    println!("Flips (passed stage 1, failed stage 2):");
+    for (t, o) in stage2.iter().zip(&out2).filter(|(_, o)| !o.pass) {
+        println!(
+            "FLIP{} seed={} profile={} ({}) start={:?}: {:?}  [t={:.0}s err={:.1} table={:.1}N self={:.1}N at-rest={:.1}N]",
+            if at_rest(o) { " (force was there at rest)" } else { "" },
+            t.seed, t.profile, profiles[t.profile].name, t.start, o.reasons, o.time_s, o.max_error_ticks,
+            o.max_table_force, o.max_self_force, o.rest_contact_force
+        );
+    }
+    println!(
+        "
+{:<19} {:>14} {:>14} {:>6} {:>20}",
+        "supply", "stage 1 passed", "stage 2 passed", "flips", "of those: at rest"
+    );
+    for p in FOLLOWER..=LEADER_7V_147 {
+        let total1 = stage1.iter().filter(|t| t.profile == p).count();
+        let pass1 = stage2.iter().filter(|t| t.profile == p).count();
+        let pass2 = stage2.iter().zip(&out2).filter(|(t, o)| t.profile == p && o.pass).count();
+        let rest = stage2.iter().zip(&out2).filter(|(t, o)| t.profile == p && !o.pass && at_rest(o)).count();
+        println!(
+            "{:<19} {:>14} {:>14} {:>6} {:>20}",
+            profiles[p].name,
+            format!("{}/{}", pass1, total1),
+            format!("{}/{}", pass2, pass1),
+            pass1 - pass2,
+            rest
+        );
+    }
+    let wrong = out2.iter().filter(|o| o.reasons.iter().any(|r| r.starts_with("wrong arc"))).count();
+    println!(
+        "stage 2: {} trials, {} passed, {} with a fall, {} sent a wrong arc, wall time {:.0} s",
+        stage2.len(),
+        out2.iter().filter(|o| o.pass).count(),
+        out2.iter().filter(|o| o.fell).count(),
+        wrong,
+        wall
+    );
+    println!(
+        "stage 2: {} clean early stops, {} failed runs left protection raised on a motor without load",
+        out2.iter().filter(|o| o.early_stop).count(),
+        out2.iter().filter(|o| !o.raised_without_load.is_empty()).count()
+    );
+    for (p, profile) in profiles.iter().enumerate().take(LEADER_7V_147 + 1) {
+        let worst = |trials: &[Trial], outs: &[Outcome]| {
+            let passed = trials.iter().zip(outs).filter(|(t, o)| t.profile == p && o.pass);
+            passed.map(|(_, o)| o.max_error_ticks).fold(0.0, f64::max)
+        };
+        println!(
+            "worst arc error on passing runs, {}: stage 1 {:.1} steps, stage 2 {:.1} steps",
+            profile.name,
+            worst(&stage1, &out1),
+            worst(&stage2, &out2)
+        );
+    }
+}
+
+/// Finds what makes trials flip: runs the two stages, then repeats every flipped trial on the
+/// check model with one part switched off at a time and counts how many pass again.
+/// `SIM_PROGRESS=1 cargo test -p st3215 --release elrobot_sim_flip_causes -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn elrobot_sim_flip_causes() {
+    use super::check::CheckConfig;
+    let stage1 = any_pose_trials(env_num("SIM_TRIALS", 1000) as usize);
+    let out1 = run_trials_labelled(&stage1, Some("stage1"));
+    let stage2: Vec<Trial> = stage1
+        .iter()
+        .zip(&out1)
+        .filter(|(t, o)| o.pass && t.profile <= LEADER_7V_147)
+        .map(|(t, _)| Trial { model: SimModel::Check, ..*t })
+        .collect();
+    let out2 = run_trials_labelled(&stage2, Some("stage2"));
+    let flips: Vec<Trial> = stage2.iter().zip(&out2).filter(|(_, o)| !o.pass).map(|(t, _)| *t).collect();
+    let full = CheckConfig::full();
+    let variants: Vec<(&str, CheckConfig)> = vec![
+        ("no spread", CheckConfig { spread: false, ..full }),
+        ("no backlash", CheckConfig { backlash: false, ..full }),
+        ("rigid gears", CheckConfig { backlash: false, elasticity: false, ..full }),
+        ("no bus faults", CheckConfig { bus_faults: false, ..full }),
+        ("no servo quirks", CheckConfig { servo_quirks: false, ..full }),
+        ("no table friction", CheckConfig { table_friction: false, ..full }),
+        ("no joint coupling", CheckConfig { coupling: false, ..full }),
+        ("ideal (only dynamics + shapes + friction)", CheckConfig::ideal()),
+    ];
+    let mut columns: Vec<Vec<Outcome>> = Vec::new();
+    for (name, cfg) in &variants {
+        let trials: Vec<Trial> = flips.iter().map(|t| Trial { model: SimModel::CheckWith(*cfg), ..*t }).collect();
+        columns.push(run_trials_labelled(&trials, Some(name)));
+    }
+    println!("{} flips. Passing again with one part of the check model off:", flips.len());
+    for p in FOLLOWER..=LEADER_7V_147 {
+        let of_profile = flips.iter().filter(|t| t.profile == p).count();
+        println!("profile {} ({} flips)", p, of_profile);
+        for ((name, _), col) in variants.iter().zip(&columns) {
+            let pass = flips.iter().zip(col).filter(|(t, o)| t.profile == p && o.pass).count();
+            println!("  {:<42} {:>3}", name, pass);
+        }
+    }
+    for (i, t) in flips.iter().enumerate() {
+        let marks: String = columns.iter().map(|c| if c[i].pass { 'P' } else { '.' }).collect();
+        let original = stage2.iter().position(|s| s.seed == t.seed && s.profile == t.profile).unwrap();
+        println!(
+            "seed={} profile={} {} {:?} self={:.0}N at-rest={:.0}N",
+            t.seed, t.profile, marks, out2[original].reasons, out2[original].max_self_force, out2[original].rest_contact_force
+        );
     }
 }
