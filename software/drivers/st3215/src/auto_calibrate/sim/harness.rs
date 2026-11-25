@@ -1,7 +1,8 @@
 //! Runs one simulated calibration ("trial") and checks the result against the
 //! simulator's ground truth; plus the Monte-Carlo runner and its report table.
 
-use super::bus::{SimBus, SIM_SERIAL};
+use super::bus::{Recording, SimBus, SIM_SERIAL};
+use super::check::CheckConfig;
 use super::world::{supply_profiles, Rng, World};
 use crate::auto_calibrate::bus::CalibrationBus;
 use crate::auto_calibrate::elrobot_model::*;
@@ -23,9 +24,9 @@ const RUN_TIMEOUT_S: u64 = 1200;
 pub enum Start {
     /// The folded pose the old script ends in (and is meant to start from), torque off.
     RestPose,
-    /// Random valid pose, motors holding it.
-    RandomHeld,
-    /// Random valid pose, then torque off and let the arm come to rest on the table / stops.
+    /// Random valid pose, then torque off: the arm falls and comes to rest on the table and
+    /// its own stops. Nothing else supports it. (Every start is torque off: a run never
+    /// starts with the motors holding the arm up.)
     RandomResting,
 }
 
@@ -35,12 +36,24 @@ pub enum Algo {
     AnyPose,
 }
 
+/// Which physics model a trial runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SimModel {
+    /// Stage 1: the fast model of `world.rs`.
+    Simple,
+    /// Stage 2: the detailed check model of `check.rs`.
+    Check,
+    /// The check model with some of its parts switched off (to find the cause of a flip).
+    CheckWith(CheckConfig),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Trial {
     pub seed: u64,
     pub profile: usize,
     pub start: Start,
     pub algo: Algo,
+    pub model: SimModel,
     /// Use the pessimistic firmware model for Offset writes (see `World`).
     pub pessimistic_offset: bool,
     /// Press Stop after this many (virtual) seconds of the run.
@@ -57,6 +70,8 @@ pub struct Outcome {
     pub max_error_ticks: f64,
     pub max_table_force: f64,
     pub max_self_force: f64,
+    /// Largest contact force of the arm lying at rest before the run (its own weight only).
+    pub rest_contact_force: f64,
     pub max_stop_torque: f64,
     pub offset_writes: u32,
     pub fell: bool,
@@ -128,27 +143,43 @@ pub fn build_world(trial: &Trial) -> World {
         world.poke16(i, RamRegister::GoalSpeed.address(), 0);
     }
 
-    if trial.start == Start::RandomHeld {
-        for i in 0..JOINTS {
-            world.hold_here(i);
-        }
+    // Stage 2: same seed, same start pose and registers, on the check model.
+    let check = match trial.model {
+        SimModel::Simple => None,
+        SimModel::Check => Some(CheckConfig::full()),
+        SimModel::CheckWith(cfg) => Some(cfg),
+    };
+    if let Some(cfg) = check {
+        world.enable_check(cfg, trial.seed);
+        world.settle_check();
     }
-    // Let the arm come to rest before the run starts: a weak arm that cannot hold the random
-    // pose sinks until it can (or until it lies on the table), an arm without torque drops.
-    // (At least 4 s, so an overload protection trip of a straining motor has happened.)
+
+    // Let the arm without torque fall and come to rest on the table before the run starts.
     world.advance(4.0);
     for _ in 0..60 {
-        if world.qd.iter().all(|v| v.abs() < 0.005) {
+        if world.at_rest() {
             break;
         }
         world.advance(0.5);
     }
+    world.rest_contact = world.last_contact;
     world.reset_metrics();
     world.t = 0.0;
     world
 }
 
 pub fn run_trial(trial: &Trial) -> Outcome {
+    run_trial_inner(trial, None).0
+}
+
+/// Runs a trial and records the true arm pose every `period` seconds (for the animations).
+/// Also returns the found and the true arc of every motor (raw steps), when there is a result.
+pub fn record_trial(trial: &Trial, period: f64) -> (Outcome, Recording, Vec<(u32, u32, f64, f64)>) {
+    let (out, rec, arcs) = run_trial_inner(trial, Some(period));
+    (out, rec.unwrap_or_default(), arcs)
+}
+
+fn run_trial_inner(trial: &Trial, record: Option<f64>) -> (Outcome, Option<Recording>, Vec<(u32, u32, f64, f64)>) {
     let world = build_world(trial);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -156,7 +187,7 @@ pub fn run_trial(trial: &Trial) -> Outcome {
         .build()
         .unwrap();
     rt.block_on(async {
-        let (bus, rx) = SimBus::new(world);
+        let (bus, rx) = SimBus::with_recording(world, record);
         let driver = tokio::spawn(bus.clone().run());
         let stop = Arc::new(AtomicBool::new(false));
         let dyn_bus: Arc<dyn CalibrationBus> = bus.clone();
@@ -208,7 +239,18 @@ pub fn run_trial(trial: &Trial) -> Outcome {
         bus.shutdown();
         let _ = driver.await;
 
+        let recording = bus.recording.as_ref().map(|r| std::mem::take(&mut *r.lock()));
         let world = bus.world.lock();
+        let arcs: Vec<(u32, u32, f64, f64)> = match &world.frozen_arcs {
+            Some(found) => found
+                .iter()
+                .map(|&(id, min, max)| {
+                    let (tmin, tmax) = world.true_arc(id as usize - 1);
+                    (min, max, tmin, tmax)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         if verbose {
             println!(
                 "  largest stop torque {:.1} N*m on motor {} at t={:.1}s",
@@ -219,11 +261,17 @@ pub fn run_trial(trial: &Trial) -> Outcome {
                 world.metrics.max_table_force, world.metrics.max_table_at
             );
             println!("  pose after freeze (deg): {:?}", world.q.map(|v| v.to_degrees().round()));
+            if let Some(c) = &world.check {
+                let (a, b, force, t) = c.worst_self;
+                println!("  largest self-contact force {:.1} N between bodies {} and {} at t={:.1}s", force, a, b, t);
+                println!("    in phase {:?}, pose (deg) {:?}", c.worst_self_when.0, c.worst_self_when.1);
+            }
         }
         let mut out = Outcome {
             time_s,
             max_table_force: world.metrics.max_table_force,
             max_self_force: world.metrics.max_self_force,
+            rest_contact_force: world.rest_contact,
             max_stop_torque: world.metrics.max_stop_torque,
             offset_writes: world.servos.iter().map(|s| s.offset_writes).sum(),
             raised_after_fail,
@@ -271,7 +319,7 @@ pub fn run_trial(trial: &Trial) -> Outcome {
         }
         out.early_stop = !out.fell && out.reasons.iter().any(|r| r.contains("too weak"));
         out.pass = out.reasons.is_empty();
-        out
+        (out, recording, arcs)
     })
 }
 
@@ -299,6 +347,14 @@ fn short(msg: &str) -> String {
 
 /// Runs the trials on all cores. Each trial has its own single-thread runtime on virtual time.
 pub fn run_trials(trials: &[Trial]) -> Vec<Outcome> {
+    run_trials_labelled(trials, None)
+}
+
+/// Like `run_trials`; with a label and `SIM_PROGRESS=1` it prints `PROGRESS <label> done/total`
+/// lines to stderr while it runs.
+pub fn run_trials_labelled(trials: &[Trial], label: Option<&str>) -> Vec<Outcome> {
+    let label = label.filter(|_| std::env::var("SIM_PROGRESS").is_ok());
+    let done = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(trials.len().max(1));
     let next = AtomicUsize::new(0);
     let results: Vec<parking_lot::Mutex<Option<Outcome>>> =
@@ -311,6 +367,12 @@ pub fn run_trials(trials: &[Trial]) -> Vec<Outcome> {
                     break;
                 }
                 *results[i].lock() = Some(run_trial(&trials[i]));
+                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(label) = label {
+                    if n % 10 == 0 || n == trials.len() {
+                        eprintln!("PROGRESS {} {}/{}", label, n, trials.len());
+                    }
+                }
             });
         }
     });
@@ -328,6 +390,7 @@ fn median(values: &mut [f64]) -> f64 {
 /// One line per (algorithm, supply profile, start kind), then the failure reasons.
 pub fn report(title: &str, trials: &[Trial], outcomes: &[Outcome]) -> String {
     let profiles = supply_profiles();
+    // (Stage 1 and stage 2 are never mixed in one table, so the model is not part of the key.)
     let mut groups: BTreeMap<(Algo, usize, Start), Vec<&Outcome>> = BTreeMap::new();
     for (t, o) in trials.iter().zip(outcomes) {
         groups.entry((t.algo, t.profile, t.start)).or_default().push(o);

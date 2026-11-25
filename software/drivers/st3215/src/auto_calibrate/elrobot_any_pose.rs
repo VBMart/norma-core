@@ -36,6 +36,20 @@
 //!    upright pose, then the same folded rest pose the old script ends in,
 //!    then the usual FreezeCalibration command (same format as before).
 //!
+//! How a stop is found: the goal of the sweeping motor runs ahead of it at the sweep speed
+//! (never more than 100 steps ahead). The stop counts when the position has stayed within
+//! 6 steps for 0.3 s AND the motor has pushed towards the stop with half its torque limit or
+//! more during that time. "No progress" alone is not enough: a swinging arm comes back to
+//! where it was, and looks like a stop if only two samples are compared. The goals of the
+//! sweeping motor and of the motors that follow it depend on time, not on the measured
+//! position, so the bus loop cannot feed a swing. The pitch motors of a leader sweep slower,
+//! by the stall torque measured in step 2.
+//!
+//! The shoulder of a leader has little torque to spare. While it holds the arm in free air
+//! and another motor moves, it never "gives way" (that is only for a holder that fights the
+//! table): the move is stopped and taken back when it loads the shoulder above 80 % of its
+//! torque limit, or when the shoulder starts to sink. See `shoulder_giving_way`.
+//!
 //! Every measured range is compared with the span expected from the URDF
 //! limits. A short range is never accepted: the torque limit is raised once,
 //! and if the joint still cannot finish, the run ends with an error. The same
@@ -104,12 +118,41 @@ const FRAME_MARGIN_LOADED: i64 = 150;
 /// hits something pushes with the torque limit only and stops pushing at once when told.
 const LOOKAHEAD: i64 = 100;
 const SWEEP_SPEED: u16 = 500;
+/// The pitch motors (2, 3, 4) of a leader sweep slower: speed = `SWEEP_SPEED` *
+/// sqrt(measured stall torque / this), at least `MIN_PITCH_SPEED_FACTOR`. A weaker motor has
+/// less torque to stop the moving arm, and the energy to stop grows with the square of the
+/// speed. The follower (about this torque, N*m) sweeps at the full speed.
+const FULL_SPEED_STALL_TORQUE: f64 = 2.9;
+const MIN_PITCH_SPEED_FACTOR: f64 = 0.4;
 const MOVE_SPEED: f64 = 400.0;
 const ACCELERATION: u8 = 30;
-/// No progress of this many steps within `STALL_WINDOW` = contact.
-const STALL_STEPS: i64 = 5;
+/// A sweep has reached a stop when, for the whole of `STALL_WINDOW`, the position stayed
+/// within `STALL_STEPS` (largest minus smallest sample) AND the motor pushed towards the stop
+/// with at least `STALL_PUSH` of its torque limit on average. Comparing only the first and the
+/// last sample of the window is not enough: an arm that swings comes back to where it was
+/// (a light leader arm bounced back 7 deg and returned within 0.3 s in the simulator), and a
+/// motor at the turning point of a swing is braking, not pushing.
+const STALL_STEPS: i64 = 6;
 const STALL_WINDOW: Duration = Duration::from_millis(300);
+const STALL_PUSH: f64 = 0.5;
+/// A motor that stands still this long without pushing is not at a stop; something else is
+/// wrong (its goal does not get through). The sweep ends with an error.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 const SWEEP_GRACE: Duration = Duration::from_millis(500);
+/// Watch on the holding shoulder of a leader (see `shoulder_giving_way`): fraction of its
+/// torque limit, load added by the running move (0.1 % duty), steps it may sink.
+const SHOULDER_SOFT: f64 = 0.80;
+const SHOULDER_GROWTH: f64 = 40.0;
+const SHOULDER_SINK: i64 = 30;
+/// A shoulder whose load after a wiggle one way and after a wiggle the other way has the same
+/// sign and is above this fraction of its torque limit carries the arm against gravity.
+const SHOULDER_CARRIES: f64 = 0.35;
+/// A leader shoulder that pushes with its whole torque limit and is moved back this many
+/// steps is losing against the weight of the arm (see `nudge_inner`).
+const SHOULDER_PUSHED_BACK: i64 = 10;
+/// Stand-up rounds (motors 4, 3, 2 each) before the arm must be up. Most arms settle in two;
+/// an arm that starts wedged on the table was seen to need a fifth.
+const STAND_UP_ROUNDS: usize = 6;
 /// Planned poses must keep this distance (m) from the table and from the arm itself.
 const PLAN_CLEARANCE: f64 = 0.012;
 
@@ -193,6 +236,34 @@ enum Coupling {
     Balanced,
 }
 
+/// What the last `STALL_WINDOW` of samples of a sweeping motor shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Contact {
+    /// The position changed by more than `STALL_STEPS`: moving (or swinging).
+    Moving,
+    /// Standing still, but not pushing: not a stop.
+    Idle,
+    /// Standing still and pushing towards the stop: contact.
+    Stop,
+}
+
+/// Judges one window of `(time, position, load in sweep direction)` samples. `limit` is the
+/// torque limit of the motor in the units of the load (0.1 %). Returns the verdict and the
+/// mean push.
+fn judge_window(samples: &VecDeque<(Instant, i64, i64)>, limit: f64) -> (Contact, f64) {
+    let lowest = samples.iter().map(|s| s.1).min().unwrap_or(0);
+    let highest = samples.iter().map(|s| s.1).max().unwrap_or(0);
+    let push = samples.iter().map(|s| s.2 as f64).sum::<f64>() / samples.len().max(1) as f64;
+    let contact = if highest - lowest > STALL_STEPS {
+        Contact::Moving
+    } else if push >= STALL_PUSH * limit {
+        Contact::Stop
+    } else {
+        Contact::Idle
+    };
+    (contact, push)
+}
+
 struct Gravity {
     /// Load after approaching from below / from above (0.1 % duty).
     l_plus: f64,
@@ -223,6 +294,14 @@ struct AnyPose<'a> {
     overloaded: Option<usize>,
     overload_count: u32,
     yields: u32,
+    /// Load and position of the shoulder (motor 2) when the running move started, and for how
+    /// many samples in a row the move has loaded it too much (see `shoulder_giving_way`).
+    shoulder_start: (i64, i64),
+    shoulder_count: u32,
+    /// True when the last gravity wiggle of motor 2 showed that the shoulder holds the arm in
+    /// free air: it moved freely both ways, or it carried a large load of the same sign both
+    /// ways. False when it leans on the table or a stop, and before the first wiggle.
+    shoulder_free: bool,
     /// Where the running sweep expects its stop; it slows down shortly before.
     slow_at: Option<i64>,
     /// EEPROM values changed for the run: (motor index, address, original bytes).
@@ -311,6 +390,9 @@ pub(super) async fn run_any_pose_calibration(
         overloaded: None,
         overload_count: 0,
         yields: 0,
+        shoulder_start: (0, 0),
+        shoulder_count: 0,
+        shoulder_free: false,
         slow_at: None,
         restore: Vec::new(),
     };
@@ -704,11 +786,14 @@ impl AnyPose<'_> {
 
     // ───────────────────────── motion ─────────────────────────
 
-    fn slave_goals(&self, master: usize, coupling: &Coupling) -> Vec<(usize, i64)> {
+    /// Goals of the motors that follow a sweeping master. `master_u` is the position the
+    /// followers are planned for: the smooth sweep reference, not the measured position (see
+    /// `sweep_inner`).
+    fn slave_goals(&self, master: usize, master_u: i64, coupling: &Coupling) -> Vec<(usize, i64)> {
         match *coupling {
             Coupling::None => Vec::new(),
             Coupling::Counter { slave, master0, slave0, spill } => {
-                let wanted = slave0 - (self.j[master].u - master0);
+                let wanted = slave0 - (master_u - master0);
                 let mut target = wanted;
                 if let Some((lo, hi)) = self.range(slave) {
                     if hi - lo > 70 {
@@ -725,7 +810,7 @@ impl AnyPose<'_> {
             }
             Coupling::Balanced => {
                 let table = &self.tables[master - 1];
-                let row = table.at(self.q(master).unwrap_or(HUB_POSE[master - 1]));
+                let row = table.at(self.q_at(master, master_u).unwrap_or(HUB_POSE[master - 1]));
                 vec![
                     (table.others[0], self.u_for(table.others[0], row[0])),
                     (table.others[1], self.u_for(table.others[1], row[1])),
@@ -739,6 +824,8 @@ impl AnyPose<'_> {
     fn holder_at_limit(&mut self, moving: &[usize]) -> Option<usize> {
         let holder = [J2, J3, J4].into_iter().find(|&h| {
             !moving.contains(&h)
+                // A leader shoulder in free air never gives way (see `shoulder_giving_way`).
+                && !(self.leader && self.shoulder_free && h == J2)
                 && self.j[h].torque_on
                 && self.j[h].load.abs() as f64 >= 0.93 * self.j[h].limit_written.unwrap_or(1000) as f64
         });
@@ -764,11 +851,42 @@ impl AnyPose<'_> {
         Ok(())
     }
 
+    /// The shoulder (motor 2) of a leader arm, while it holds the arm in free air (its last
+    /// gravity wiggle moved freely both ways) and another motor moves: true when that move is
+    /// about to make it fall. A shoulder that leans on the table or a stop is not watched here;
+    /// it may give way as before.
+    ///
+    /// The leader shoulder has little torque to spare. Leaning forward, it falls within a
+    /// second once it is at its limit, because the lean grows and gravity with it. Giving way
+    /// (as `guard_holders` lets other holders do, to end a fight against the table) starts
+    /// exactly that fall. So it never gives way. Instead the move is stopped, and the caller
+    /// takes it back, when either
+    /// - the shoulder load is above `SHOULDER_SOFT` of its torque limit and the move has added
+    ///   `SHOULDER_GROWTH` or more to it (a move that takes load off the shoulder may go on),
+    /// - or the shoulder is at its limit and has sunk `SHOULDER_SINK` steps.
+    fn shoulder_giving_way(&mut self, moving: &[usize]) -> bool {
+        let m = &self.j[J2];
+        if !self.leader || !self.shoulder_free || moving.contains(&J2) || !m.torque_on {
+            self.shoulder_count = 0;
+            return false;
+        }
+        let limit = m.limit_written.unwrap_or(1000) as f64;
+        let (load0, u0) = self.shoulder_start;
+        let load = m.load.abs() as f64;
+        let loaded = load >= SHOULDER_SOFT * limit && load >= load0.abs() as f64 + SHOULDER_GROWTH;
+        // Sinking = moving against its own push.
+        let sunk = load >= 0.93 * limit && (u0 - m.u) * m.load.signum() >= SHOULDER_SINK;
+        self.shoulder_count = if loaded || sunk { self.shoulder_count + 1 } else { 0 };
+        self.shoulder_count >= 4
+    }
+
     /// Called when a move starts: clears the holder watch.
     fn start_guard(&mut self) {
         self.overloaded = None;
         self.overload_count = 0;
         self.yields = 0;
+        self.shoulder_start = (self.j[J2].load, self.j[J2].u);
+        self.shoulder_count = 0;
     }
 
     /// Watches the holding motors while others move. A holder at its limit first gives way
@@ -777,6 +895,9 @@ impl AnyPose<'_> {
     /// index of that motor is returned and the caller must stop.
     async fn guard_holders(&mut self, moving: &[usize]) -> CalResult<Option<usize>> {
         self.keep_holders_in_frame().await?;
+        if self.shoulder_giving_way(moving) {
+            return Ok(Some(J2));
+        }
         let Some(holder) = self.holder_at_limit(moving) else {
             return Ok(None);
         };
@@ -790,6 +911,17 @@ impl AnyPose<'_> {
         Ok(None)
     }
 
+    /// Sweep speed of motor `j` in steps/s (see `FULL_SPEED_STALL_TORQUE`).
+    fn sweep_speed(&self, j: usize) -> f64 {
+        let mut factor = 1.0;
+        if self.leader && matches!(j, J2 | J3 | J4) {
+            // Without a strength measurement the slowest speed is used.
+            let stall = self.stall_estimate.unwrap_or(0.0);
+            factor = (stall / FULL_SPEED_STALL_TORQUE).sqrt().clamp(MIN_PITCH_SPEED_FACTOR, 1.0);
+        }
+        SWEEP_SPEED as f64 * factor
+    }
+
     /// Moves `j` in direction `dir` until it stalls (returns `(true, position)`) or has gone
     /// `max_travel` steps (returns `(false, position)`).
     async fn sweep(&mut self, j: usize, dir: i64, max_travel: i64, coupling: Coupling) -> CalResult<(bool, i64)> {
@@ -800,8 +932,12 @@ impl AnyPose<'_> {
     }
 
     async fn sweep_inner(&mut self, j: usize, dir: i64, max_travel: i64, coupling: Coupling) -> CalResult<(bool, i64)> {
-        self.set_speed(j, SWEEP_SPEED).await?;
-        let slaves: Vec<usize> = self.slave_goals(j, &coupling).iter().map(|g| g.0).collect();
+        // The servo may run a little faster than the reference below, so its own set-point
+        // keeps up with the reference.
+        let servo_speed = |v: f64| (v * 1.25).round() as u16;
+        let mut speed = self.sweep_speed(j);
+        self.set_speed(j, servo_speed(speed)).await?;
+        let slaves: Vec<usize> = self.slave_goals(j, self.j[j].u, &coupling).iter().map(|g| g.0).collect();
         for &s in &slaves {
             self.set_speed(s, SWEEP_SPEED * 2).await?;
             if let Some((lo, hi)) = self.range(s) {
@@ -815,8 +951,22 @@ impl AnyPose<'_> {
         // Motors that only hold during this sweep, and where they are now.
         let holders: Vec<(usize, i64)> =
             [J2, J3, J4].into_iter().filter(|h| !watch.contains(h)).map(|h| (h, self.j[h].u)).collect();
+        // The goal of the sweeping motor is a reference that moves on with time at the sweep
+        // speed. It never gets more than `LOOKAHEAD` ahead of the motor, so a blocked motor
+        // pushes with its torque limit only. The followers are planned for the reference too
+        // (kept within `SLAVE_LEAD` of the measured position). Earlier every goal was computed
+        // from the measured position of the master. That closes a loop through the bus: when
+        // the master swings, the followers swing with it and push the master further. A light
+        // leader arm built up a swing of 20 deg at 2 Hz that way. Goals that depend on time
+        // only cannot feed a swing.
+        const SLAVE_LEAD: i64 = 60;
+        let p0 = self.j[j].u;
+        // Start from the present goal: the holding torque stays as it is.
+        let mut reference = (p0 + (self.j[j].goal - self.j[j].displayed).clamp(-LOOKAHEAD, LOOKAHEAD)) as f64;
+        let mut last = Instant::now();
         let mut started = Instant::now();
-        let mut history: VecDeque<(Instant, i64)> = VecDeque::new();
+        let mut history: VecDeque<(Instant, i64, i64)> = VecDeque::new();
+        let mut idle_since: Option<Instant> = None;
         let timeout = Instant::now() + Duration::from_secs(90);
         self.start_guard();
         loop {
@@ -830,14 +980,24 @@ impl AnyPose<'_> {
                 info!("Motor {}: sweep paused, motor {} is at its torque limit", j + 1, holder + 1);
                 return Ok((false, self.j[j].u));
             }
-            let mut carrot = p + dir * LOOKAHEAD;
-            if (end - carrot) * dir < 0 {
-                carrot = end;
-            }
             if self.slow_at.is_some_and(|x| (x - p) * dir < 250) {
                 // Close to where the stop should be: arrive gently.
-                self.set_speed(j, SWEEP_SPEED / 3).await?;
+                speed = speed.min(SWEEP_SPEED as f64 / 3.0);
+                self.set_speed(j, servo_speed(speed)).await?;
             }
+            let now = Instant::now();
+            // (A bus hiccup must not make the reference jump.)
+            let dt = (now - last).as_secs_f64().min(0.1);
+            last = now;
+            reference += dir as f64 * speed * dt;
+            let lead = (reference - p as f64) * dir as f64;
+            if lead.abs() > LOOKAHEAD as f64 {
+                reference = (p + dir * LOOKAHEAD * lead.signum() as i64) as f64;
+            }
+            if (end as f64 - reference) * dir as f64 <= 0.0 {
+                reference = end as f64;
+            }
+            let carrot = reference.round() as i64;
             if !self.in_frame(j, carrot) {
                 // Out of the servo window: stop, move the window, go on.
                 self.stop_here(&[j]).await?;
@@ -845,24 +1005,45 @@ impl AnyPose<'_> {
                 let p = self.j[j].u;
                 self.ensure_frame(j, p - dir * 40, end.clamp(p - 3900, p + 3900)).await?;
                 started = Instant::now();
+                last = started;
+                reference = self.j[j].u as f64;
                 history.clear();
+                idle_since = None;
                 continue;
             }
             let mut goals = vec![(j, carrot)];
-            goals.extend(self.slave_goals(j, &coupling));
+            goals.extend(self.slave_goals(j, carrot.clamp(p - SLAVE_LEAD, p + SLAVE_LEAD), &coupling));
             self.set_goals(&goals).await?;
 
-            let now = Instant::now();
             if (end - p) * dir <= 6 {
                 self.pause(200).await?;
                 return Ok((false, self.j[j].u));
             }
-            history.push_back((now, p));
+            history.push_back((now, p, self.j[j].load * dir));
             while history.len() > 1 && now - history[1].0 >= STALL_WINDOW {
                 history.pop_front();
             }
-            let (t_old, p_old) = history[0];
-            if now - started > SWEEP_GRACE && now - t_old >= STALL_WINDOW && (p - p_old).abs() < STALL_STEPS {
+            let covered = now - started > SWEEP_GRACE && now - history[0].0 >= STALL_WINDOW;
+            let (contact, push) = judge_window(&history, self.j[j].limit_written.unwrap_or(1000) as f64);
+            let contact = if covered { contact } else { Contact::Moving };
+            if contact == Contact::Idle && carrot == end {
+                // The goal is the end of the travel and the motor rests a few steps short of
+                // it without much effort (P-controller droop under load): arrived, no stop.
+                self.pause(200).await?;
+                return Ok((false, self.j[j].u));
+            }
+            if contact == Contact::Idle {
+                if now - *idle_since.get_or_insert(now) > IDLE_TIMEOUT {
+                    self.stop_here(&watch).await?;
+                    return Err(
+                        format!("Motor {}: stands still without pushing; its goal does not get through", j + 1).into()
+                    );
+                }
+            } else {
+                idle_since = None;
+            }
+            if contact == Contact::Stop {
+                log::debug!("Motor {}: contact at {} (mean push {:.0})", j + 1, p, push);
                 // Contact: stop pushing right away.
                 self.stop_here(&watch).await?;
                 self.pause(250).await?;
@@ -1018,6 +1199,13 @@ impl AnyPose<'_> {
         self.wait_fresh(&[j]).await?;
         let p0 = self.j[j].u;
         let mut lead = 0;
+        // The shoulder of a leader starts from its present goal, not from its present
+        // position: a goal at the position would take its holding torque away at once, and a
+        // shoulder close to its limit drops before the goal has come back.
+        let shoulder = self.leader && j == J2;
+        if shoulder {
+            lead = ((self.j[j].goal - self.j[j].displayed) * dir).clamp(-MAX_LEAD, MAX_LEAD);
+        }
         let mut waited = 0;
         self.start_guard();
         loop {
@@ -1043,7 +1231,12 @@ impl AnyPose<'_> {
                     // Not moving with the full torque limit: release and back off a little so
                     // nothing stays pressed against the obstacle.
                     self.wait_fresh(&[j]).await?;
-                    self.set_goals(&[(j, self.j[j].u - dir * 12)]).await?;
+                    // (A leader shoulder that was pushed back while it pushed with all it has
+                    // is not at an obstacle: the weight of the arm is more than it can lift.
+                    // It keeps its goal and holds what it can.)
+                    if !(shoulder && (self.j[j].u - p0) * dir <= -SHOULDER_PUSHED_BACK) {
+                        self.set_goals(&[(j, self.j[j].u - dir * 12)]).await?;
+                    }
                     self.pause(250).await?;
                     return Ok(false);
                 }
@@ -1081,6 +1274,16 @@ impl AnyPose<'_> {
             }
             load[k] = reading?;
             ok[k] = moved && (self.j[j].u - p0) * dir >= W / 2 && load[k].abs() < saturated;
+        }
+        if j == J2 {
+            // Free both ways and no more effort than friction explains: nothing props it.
+            let band = if self.leader { LEADER_FRICTION_BAND } else { FOLLOWER_FRICTION_BAND };
+            let free = ok[0] && ok[1] && load[1] - load[0] <= band;
+            // Or a large load of the same sign after both legs: that is the weight of the
+            // arm. (A shoulder wedged between two contacts pushes one way, then the other.)
+            let heavy = SHOULDER_CARRIES * 1000.0 * self.limit[J2];
+            let carrying = load[0] * load[1] > 0.0 && load[0].abs().min(load[1].abs()) >= heavy;
+            self.shoulder_free = free || carrying;
         }
         Ok(Gravity {
             l_plus: load[1],
@@ -1174,6 +1377,13 @@ impl AnyPose<'_> {
                 }
             }
             if (dir > 0 && !m.plus_ok) || (dir < 0 && !m.minus_ok) {
+                let weak_at = if self.leader { 0.6 } else { 0.85 };
+                if j == J2 && m.l_plus * m.l_minus > 0.0 && m.l_plus.abs().min(m.l_minus.abs()) > weak_at * limit {
+                    // The shoulder carries a load close to its limit after both legs of the
+                    // wiggle: that is the weight of the arm, not a stop or the table. A step
+                    // "away from the block" would be a step downhill that it cannot catch.
+                    return Ok(Raise::Weak);
+                }
                 if !stepped_back {
                     // "Uphill is blocked" has two causes that look the same from here: a hard
                     // stop with the balance point behind it, or the arm propped on the table
@@ -1182,10 +1392,18 @@ impl AnyPose<'_> {
                     // real stop the next reading leads straight back to it.
                     stepped_back = true;
                     self.nudge(j, -dir, (deg(30.0) * TICKS_PER_RAD) as i64).await?;
-                    prev = None;
-                    continue;
+                    if self.overloaded.is_none() {
+                        prev = None;
+                        continue;
+                    }
+                    // The step away moved weight onto a holding motor (the shoulder) that
+                    // cannot take it: go back to the block and report it as it was read.
+                    let back = (u - self.j[j].u) * dir;
+                    info!("Motor {}: step away from the block taken back ({} steps)", j + 1, back);
+                    if back > 10 {
+                        self.nudge(j, dir, back - 6).await?;
+                    }
                 }
-                let weak_at = if self.leader { 0.6 } else { 0.85 };
                 return Ok(if g.abs() > weak_at * limit { Raise::Weak } else { Raise::BlockedUp(dir) });
             }
             // Sine fit: g(u) = A * sin((u_top - u) / TICKS_PER_RAD).
@@ -1576,7 +1794,7 @@ impl AnyPose<'_> {
             info!("Motor 2 is at its torque limit just holding the arm; folding the arm first");
         }
         let mut last = [Raise::Balanced; JOINTS];
-        for round in 0..4 {
+        for round in 0..STAND_UP_ROUNDS {
             let mut settled = true;
             for j in [J4, J3, J2] {
                 self.wait_fresh(&[j]).await?;
@@ -1801,6 +2019,28 @@ impl AnyPose<'_> {
         Err("Motor 4: cannot bring the forearm up".into())
     }
 
+    /// Moves one motor to a position in the phase where the pitch angles are not known yet.
+    /// When the move stops because a holding motor (the shoulder) is loaded too much, motor 2
+    /// re-balances the column and the move goes on. Returns false when it cannot get there.
+    async fn move_rebalanced(&mut self, j: usize, target: i64) -> CalResult<bool> {
+        let mut no_progress = 0;
+        for _ in 0..12 {
+            self.wait_fresh(&[j]).await?;
+            let before = self.j[j].u;
+            if self.move_joints(&[(j, target)], MOVE_SPEED).await? {
+                return Ok(true);
+            }
+            if self.overloaded.is_none() {
+                return Ok(false);
+            }
+            no_progress = if (self.j[j].u - before).abs() < 30 { no_progress + 1 } else { 0 };
+            if no_progress >= 2 || self.raise(J2).await? == Raise::Weak {
+                return Ok(false);
+            }
+        }
+        Ok(false)
+    }
+
     /// From "forearm up", one of the two stops of motor 4 is at most ~100 deg away and the
     /// forearm stays above the horizontal on the way there.
     async fn first_stop_of_forearm(&mut self) -> CalResult<()> {
@@ -1811,7 +2051,9 @@ impl AnyPose<'_> {
         let reach = (deg(112.0) * TICKS_PER_RAD) as i64;
         for dir in [-1, 1] {
             let (hit, u) = self.sweep_balanced(J4, dir, reach, Coupling::None).await?;
-            self.move_joints(&[(J4, up)], MOVE_SPEED).await?;
+            // Back up, with the shoulder re-balancing on the way: it was re-balanced for the
+            // forearm at the far end of the sweep, and the way back shifts the weight again.
+            self.move_rebalanced(J4, up).await?;
             if hit {
                 self.set_stop(J4, dir, u);
                 return Ok(());
@@ -1918,5 +2160,38 @@ impl AnyPose<'_> {
         }
         self.move_joints(&[(J6, self.u_for(J6, park))], MOVE_SPEED).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(samples: &[(i64, i64)]) -> VecDeque<(Instant, i64, i64)> {
+        let t = Instant::now();
+        samples.iter().map(|&(p, load)| (t, p, load)).collect()
+    }
+
+    #[test]
+    fn a_swing_that_comes_back_is_not_a_stop() {
+        // The arm bounces back 80 steps and returns: first and last sample are the same.
+        let w = window(&[(1000, 900), (960, -600), (920, -900), (950, 300), (1001, 900)]);
+        assert_eq!(judge_window(&w, 980.0).0, Contact::Moving);
+    }
+
+    #[test]
+    fn standing_still_and_pushing_is_a_stop() {
+        let w = window(&[(1000, 960), (1002, 980), (1003, 975), (1003, 980)]);
+        assert_eq!(judge_window(&w, 980.0).0, Contact::Stop);
+    }
+
+    #[test]
+    fn standing_still_without_pushing_is_not_a_stop() {
+        // Turning point of a swing or a motor that brakes: still for a moment, load the wrong
+        // way or small.
+        let w = window(&[(1000, -450), (1001, -300), (1001, -440), (1002, 100)]);
+        assert_eq!(judge_window(&w, 980.0).0, Contact::Idle);
+        let w = window(&[(1000, 210), (1000, 205), (1001, 215)]);
+        assert_eq!(judge_window(&w, 980.0).0, Contact::Idle);
     }
 }

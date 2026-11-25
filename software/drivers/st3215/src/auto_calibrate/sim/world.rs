@@ -272,8 +272,18 @@ pub struct World {
     /// false = pessimistic firmware model: an Offset write does not restart the trajectory, the
     /// set-point number stays and the motor is pulled to it with full (limited) torque.
     pub offset_write_restarts_profile: bool,
-    fall_angle: [f64; JOINTS],
-    friction: [f64; JOINTS],
+    pub(super) fall_angle: [f64; JOINTS],
+    pub(super) friction: [f64; JOINTS],
+    /// Largest contact force (N) of the last physics step.
+    pub(super) last_contact: f64,
+    /// Contact force (N) of the resting arm before the run started.
+    pub rest_contact: f64,
+    /// The check model (`sim/check.rs`) is in use: `theta` / `thetad` are the motor side
+    /// of every joint (what the encoder reads), `q` / `qd` the link side.
+    pub detailed: bool,
+    pub theta: [f64; JOINTS],
+    pub thetad: [f64; JOINTS],
+    pub check: Option<Box<super::check::Check>>,
 }
 
 impl World {
@@ -296,6 +306,12 @@ impl World {
             offset_write_restarts_profile: true,
             fall_angle: [0.0; JOINTS],
             friction,
+            last_contact: 0.0,
+            rest_contact: 0.0,
+            detailed: false,
+            theta: [0.0; JOINTS],
+            thetad: [0.0; JOINTS],
+            check: None,
         };
         for i in 0..JOINTS {
             w.servos[i].reg[EepromRegister::ID.address() as usize] = i as u8 + 1;
@@ -306,7 +322,8 @@ impl World {
 
     pub fn raw(&self, i: usize) -> f64 {
         let jd = &self.model.joints[i];
-        (self.servos[i].horn + jd.enc_dir * (self.q[i] - jd.lower) * TICKS_PER_RAD).rem_euclid(TICKS_PER_REV)
+        let angle = if self.detailed { self.theta[i] } else { self.q[i] };
+        (self.servos[i].horn + jd.enc_dir * (angle - jd.lower) * TICKS_PER_RAD).rem_euclid(TICKS_PER_REV)
     }
 
     pub fn displayed(&self, i: usize) -> f64 {
@@ -329,6 +346,50 @@ impl World {
         self.phase = phase.to_string();
     }
 
+    /// The present true state, for a recording (`phases` collects the phase names).
+    pub fn record_frame(&self, phases: &mut Vec<String>) -> super::bus::Frame {
+        let frames = self.model.fk(&self.q);
+        let mm = |p: [f64; 3]| p.map(|v| (v * 1000.0 * 10.0).round() / 10.0);
+        let ends = self
+            .model
+            .capsules
+            .iter()
+            .map(|c| {
+                let a = mm(self.model.point(&frames, c.body, c.a));
+                let b = mm(self.model.point(&frames, c.body, c.b));
+                [a[0], a[1], a[2], b[0], b[1], b[2]]
+            })
+            .collect();
+        let phase = match phases.iter().position(|p| *p == self.phase) {
+            Some(i) => i,
+            None => {
+                phases.push(self.phase.clone());
+                phases.len() - 1
+            }
+        };
+        let mut duty = [0; JOINTS];
+        let mut on = 0u8;
+        for (i, s) in self.servos.iter().enumerate() {
+            duty[i] = (s.duty * 100.0).round() as i32;
+            if s.torque_on() {
+                on |= 1 << i;
+            }
+        }
+        let mut joints = [[0.0; 3]; JOINTS];
+        for (i, p) in joints.iter_mut().enumerate() {
+            *p = mm(frames.origin[i + 1]);
+        }
+        super::bus::Frame {
+            t: self.t,
+            ends,
+            joints,
+            duty,
+            on,
+            phase,
+            contact: (self.last_contact * 10.0).round() / 10.0,
+        }
+    }
+
     pub fn advance(&mut self, duration: f64) {
         let steps = (duration / PHYSICS_DT).round() as usize;
         for _ in 0..steps {
@@ -337,6 +398,9 @@ impl World {
     }
 
     fn step(&mut self, dt: f64) {
+        if self.detailed {
+            return self.step_check(dt);
+        }
         let frames = self.model.fk(&self.q);
         let mut tau = [0.0; JOINTS];
         let mut inertia = [self.profile.rotor_inertia + 2e-4; JOINTS];
@@ -390,6 +454,7 @@ impl World {
         }
         self.metrics.max_table_force = self.metrics.max_table_force.max(max_table);
         self.metrics.max_self_force = self.metrics.max_self_force.max(max_self);
+        self.last_contact = max_table.max(max_self);
 
         // Hard stops.
         for i in 0..JOINTS {
@@ -414,67 +479,10 @@ impl World {
 
         // Servos.
         for i in 0..JOINTS {
-            let jd = self.model.joints[i];
             let displayed = self.displayed(i);
-            let enc_speed = jd.enc_dir * self.qd[i]; // rad/s in encoder direction
-            let profile = &self.profile;
-            let s = &mut self.servos[i];
-            let mut motor = 0.0;
-            if s.torque_on() {
-                let goal = rd16(&s.reg, RamRegister::GoalPosition.address()).min(4095) as f64;
-                let speed_reg = rd16(&s.reg, RamRegister::GoalSpeed.address()) & 0x7FFF;
-                let vmax = if speed_reg == 0 { profile.no_load_speed * TICKS_PER_RAD } else { speed_reg as f64 };
-                let acc_reg = s.reg[RamRegister::Acc.address() as usize];
-                let amax = if acc_reg == 0 { 1e6 } else { acc_reg as f64 * 100.0 };
-                let dist = goal - s.sp;
-                let v_des = dist.signum() * vmax.min((2.0 * amax * dist.abs()).sqrt());
-                s.sp_vel += (v_des - s.sp_vel).clamp(-amax * dt, amax * dt);
-                let step = s.sp_vel * dt;
-                if step.abs() >= dist.abs() && step * dist >= 0.0 {
-                    s.sp = goal;
-                    s.sp_vel = 0.0;
-                } else {
-                    s.sp += step;
-                }
-                let kp = s.reg[EepromRegister::PCoef.address() as usize] as f64 / 16.0 / FULL_DUTY_ERROR_AT_P16;
-                let lim = s.torque_limit();
-                s.duty = (kp * (s.sp - displayed)).clamp(-lim, lim);
-                let enc_torque = profile.stall_torque * (s.duty - enc_speed / profile.no_load_speed);
-                motor = jd.enc_dir * enc_torque;
-                s.current_a = (enc_torque.abs() / profile.stall_torque) * profile.stall_current;
-
-                // Protections.
-                let overload_at = s.reg[EepromRegister::OverloadTorque.address() as usize] as f64 / 100.0;
-                if overload_at > 0.0 && s.duty.abs() >= overload_at && !s.overload_tripped {
-                    s.overload_time += dt;
-                    if s.overload_time >= s.reg[EepromRegister::ProtectionTime.address() as usize] as f64 * 0.01 {
-                        s.overload_tripped = true;
-                        s.status |= 1 << 5;
-                    }
-                } else {
-                    s.overload_time = 0.0;
-                }
-                let current_limit = rd16(&s.reg, EepromRegister::ProtectionCurrent.address()) as f64 * CURRENT_UNIT_A;
-                if s.current_a > current_limit {
-                    s.overcurrent_time += dt;
-                    if s.overcurrent_time
-                        >= s.reg[EepromRegister::OverCurrentProtectionTime.address() as usize] as f64 * 0.01
-                    {
-                        s.reg[RamRegister::TorqueEnable.address() as usize] = 0;
-                        s.status |= 1 << 3;
-                        s.duty = 0.0;
-                        motor = 0.0;
-                    }
-                } else {
-                    s.overcurrent_time = 0.0;
-                }
-            } else {
-                s.duty = 0.0;
-                s.current_a = 0.0;
-                s.sp = displayed;
-                s.sp_vel = 0.0;
-            }
-            tau[i] += motor;
+            let enc_speed = self.model.joints[i].enc_dir * self.qd[i]; // rad/s in encoder direction
+            let (stall, no_load) = (self.profile.stall_torque, self.profile.no_load_speed);
+            tau[i] += self.servo_step(i, displayed, enc_speed, dt, stall, no_load, 0.0);
         }
 
         // Integrate with Coulomb friction (never reverses the motion within a step).
@@ -505,12 +513,98 @@ impl World {
         self.t += dt;
     }
 
+    /// One control step of servo `i`: trajectory, P controller, protections. `displayed` and
+    /// `enc_speed` (rad/s) are what the encoder sees. Returns the motor torque at the output
+    /// (N*m, in joint direction). `deadband`: position error (steps) that is not corrected;
+    /// with 0 nothing is ignored (an error of exactly 0 gives no duty anyway).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn servo_step(
+        &mut self,
+        i: usize,
+        displayed: f64,
+        enc_speed: f64,
+        dt: f64,
+        stall_torque: f64,
+        no_load_speed: f64,
+        deadband: f64,
+    ) -> f64 {
+        let jd = self.model.joints[i];
+        let profile = &self.profile;
+        let s = &mut self.servos[i];
+        let mut motor = 0.0;
+        if s.torque_on() {
+            let goal = rd16(&s.reg, RamRegister::GoalPosition.address()).min(4095) as f64;
+            let speed_reg = rd16(&s.reg, RamRegister::GoalSpeed.address()) & 0x7FFF;
+            let vmax = if speed_reg == 0 { no_load_speed * TICKS_PER_RAD } else { speed_reg as f64 };
+            let acc_reg = s.reg[RamRegister::Acc.address() as usize];
+            let amax = if acc_reg == 0 { 1e6 } else { acc_reg as f64 * 100.0 };
+            let dist = goal - s.sp;
+            let v_des = dist.signum() * vmax.min((2.0 * amax * dist.abs()).sqrt());
+            s.sp_vel += (v_des - s.sp_vel).clamp(-amax * dt, amax * dt);
+            let step = s.sp_vel * dt;
+            if step.abs() >= dist.abs() && step * dist >= 0.0 {
+                s.sp = goal;
+                s.sp_vel = 0.0;
+            } else {
+                s.sp += step;
+            }
+            let kp = s.reg[EepromRegister::PCoef.address() as usize] as f64 / 16.0 / FULL_DUTY_ERROR_AT_P16;
+            let lim = s.torque_limit();
+            let mut error = s.sp - displayed;
+            if error.abs() <= deadband {
+                error = 0.0;
+            }
+            s.duty = (kp * error).clamp(-lim, lim);
+            let enc_torque = stall_torque * (s.duty - enc_speed / no_load_speed);
+            motor = jd.enc_dir * enc_torque;
+            s.current_a = (enc_torque.abs() / stall_torque) * profile.stall_current;
+
+            // Protections.
+            let overload_at = s.reg[EepromRegister::OverloadTorque.address() as usize] as f64 / 100.0;
+            if overload_at > 0.0 && s.duty.abs() >= overload_at && !s.overload_tripped {
+                s.overload_time += dt;
+                if s.overload_time >= s.reg[EepromRegister::ProtectionTime.address() as usize] as f64 * 0.01 {
+                    s.overload_tripped = true;
+                    s.status |= 1 << 5;
+                }
+            } else {
+                s.overload_time = 0.0;
+            }
+            let current_limit = rd16(&s.reg, EepromRegister::ProtectionCurrent.address()) as f64 * CURRENT_UNIT_A;
+            if s.current_a > current_limit {
+                s.overcurrent_time += dt;
+                if s.overcurrent_time
+                    >= s.reg[EepromRegister::OverCurrentProtectionTime.address() as usize] as f64 * 0.01
+                {
+                    s.reg[RamRegister::TorqueEnable.address() as usize] = 0;
+                    s.status |= 1 << 3;
+                    s.duty = 0.0;
+                    motor = 0.0;
+                }
+            } else {
+                s.overcurrent_time = 0.0;
+            }
+        } else {
+            s.duty = 0.0;
+            s.current_a = 0.0;
+            s.sp = displayed;
+            s.sp_vel = 0.0;
+        }
+        motor
+    }
+
     /// Refreshes the read-only registers of motor `i` (what a bus read returns).
     pub fn sample_registers(&mut self, i: usize) {
         let displayed = self.displayed(i);
-        let enc_speed = self.model.joints[i].enc_dir * self.qd[i] * TICKS_PER_RAD;
+        let rate = if self.detailed { self.thetad[i] } else { self.qd[i] };
+        let enc_speed = self.model.joints[i].enc_dir * rate * TICKS_PER_RAD;
         let pos_noise = self.rng.range(-0.7, 0.7);
-        let load_noise = self.rng.range(-8.0, 8.0);
+        let mut load_noise = self.rng.range(-8.0, 8.0);
+        // Check model: Present Load is the low-passed duty with more noise on it.
+        let filtered_load = self.check.as_ref().filter(|c| c.cfg.servo_quirks).map(|c| c.load[i]);
+        if filtered_load.is_some() {
+            load_noise *= 2.5;
+        }
         let speed_noise = self.rng.range(-2.0, 2.0);
         let voltage = self.profile.voltage * 10.0 + self.rng.range(-0.9, 0.9);
         let s = &mut self.servos[i];
@@ -519,7 +613,7 @@ impl World {
         let speed = (enc_speed + speed_noise).round();
         let speed_reg = (speed.abs().min(32767.0) as u16) | if speed < 0.0 { 0x8000 } else { 0 };
         wr16(&mut s.reg, RamRegister::PresentSpeed.address(), speed_reg);
-        let load = if s.torque_on() { (s.duty * 1000.0 + load_noise).round() } else { 0.0 };
+        let load = if s.torque_on() { (filtered_load.unwrap_or(s.duty) * 1000.0 + load_noise).round() } else { 0.0 };
         let load_reg = (load.abs().min(1000.0) as u16) | if load < 0.0 { 0x400 } else { 0 };
         wr16(&mut s.reg, RamRegister::PresentLoad.address(), load_reg);
         s.reg[RamRegister::PresentVoltage.address() as usize] = voltage.round() as u8;
@@ -599,6 +693,9 @@ impl World {
     pub fn reset_metrics(&mut self) {
         self.metrics = Metrics::default();
         self.fall_angle = [0.0; JOINTS];
+        if let Some(c) = &mut self.check {
+            c.worst_self = (0, 0, 0.0, 0.0);
+        }
         for s in &mut self.servos {
             s.offset_writes = 0;
             s.eeprom_writes = 0;
