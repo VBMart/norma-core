@@ -172,6 +172,35 @@ fn elrobot_sim_any_pose_leader_shoulder_does_not_fall_while_standing_up() {
 }
 
 #[test]
+fn elrobot_sim_any_pose_leader_shoulder_is_not_dropped_when_lifted_off_the_table() {
+    // A 7 V 1:147 leader start on the simple model. The shoulder (motor 2) leaned on the table
+    // through the forearm; motor 4 then lifted the forearm, the shoulder took the weight, and
+    // at its torque limit it "gave way" as if it fought the table: the arm fell. The load had
+    // the sign of the weight seen in an earlier wiggle, so it is now told from a fight.
+    let o = run_trial(&trial(80_437, LEADER_7V_147, Start::RandomResting, Algo::AnyPose));
+    assert!(!o.fell, "{:?}", o.reasons);
+    assert!(o.pass, "{:?}", o.reasons);
+    assert!(o.max_error_ticks <= ARC_TOLERANCE_TICKS);
+}
+
+/// Known open case, not part of the normal run: 7 V 1:147 leader, seed 80327, check model.
+/// In stand-up round 1 motor 3 lifts the arm off the table before the shoulder has ever shown
+/// which way its weight pulls; at its limit the shoulder gives way and falls (37.5 s). The
+/// ranges it then finds are right. A weight test before every giving way removes this fall
+/// and all others, but 8 of 200 starts on the simple model that pass today then end with a
+/// clean error: they only get up because the shoulder is allowed to sink onto the table.
+/// Run with `cargo test -p st3215 --release leader_shoulder_known_fall -- --ignored`.
+#[test]
+#[ignore]
+fn elrobot_sim_any_pose_leader_shoulder_known_fall_in_the_first_round() {
+    let mut t = trial(80_327, LEADER_7V_147, Start::RandomResting, Algo::AnyPose);
+    t.model = SimModel::Check;
+    let o = run_trial(&t);
+    assert!(!o.reasons.iter().any(|r| r.starts_with("wrong arc")), "{:?}", o.reasons);
+    assert!(!o.fell, "{:?}", o.reasons);
+}
+
+#[test]
 fn elrobot_sim_check_model_is_deterministic() {
     // Same seed, same run: bus faults, spread and noise all come from the seed.
     let mut t = trial(80_010, LEADER_7V_191, Start::RandomResting, Algo::AnyPose);
