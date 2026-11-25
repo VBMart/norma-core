@@ -48,7 +48,11 @@
 //! The shoulder of a leader has little torque to spare. While it holds the arm in free air
 //! and another motor moves, it never "gives way" (that is only for a holder that fights the
 //! table): the move is stopped and taken back when it loads the shoulder above 80 % of its
-//! torque limit, or when the shoulder starts to sink. See `shoulder_giving_way`.
+//! torque limit, or when the shoulder starts to sink. See `shoulder_giving_way`. Weight is
+//! told from a fight with the table by the sign of the load (`shoulder_uphill`) and, for a
+//! shoulder close to its limit, by a short weight test (`shoulder_carries_weight`). Such a
+//! shoulder is never wiggled downhill and never released; if it cannot lift, the run ends
+//! with the "too weak" error.
 //!
 //! Every measured range is compared with the span expected from the URDF
 //! limits. A short range is never accepted: the torque limit is raised once,
@@ -143,16 +147,25 @@ const SWEEP_GRACE: Duration = Duration::from_millis(500);
 /// torque limit, load added by the running move (0.1 % duty), steps it may sink.
 const SHOULDER_SOFT: f64 = 0.80;
 const SHOULDER_GROWTH: f64 = 40.0;
-const SHOULDER_SINK: i64 = 30;
+const SHOULDER_SINK: i64 = 10;
 /// A shoulder whose load after a wiggle one way and after a wiggle the other way has the same
 /// sign and is above this fraction of its torque limit carries the arm against gravity.
 const SHOULDER_CARRIES: f64 = 0.35;
+/// A free shoulder whose gravity load is above this fraction of its torque limit shows which
+/// way is uphill (see `shoulder_uphill`).
+const SHOULDER_UPHILL: f64 = 0.15;
+/// Weight of a new sample in the smoothed load (one sample per 25-30 ms).
+const LOAD_SMOOTHING: f64 = 0.15;
 /// A leader shoulder that pushes with its whole torque limit and is moved back this many
 /// steps is losing against the weight of the arm (see `nudge_inner`).
 const SHOULDER_PUSHED_BACK: i64 = 10;
 /// Stand-up rounds (motors 4, 3, 2 each) before the arm must be up. Most arms settle in two;
 /// an arm that starts wedged on the table was seen to need a fifth.
 const STAND_UP_ROUNDS: usize = 6;
+/// A leader shoulder at its torque limit can still lift the arm, very slowly. While it moves
+/// this many steps or more per round, the stand-up goes on, up to this many rounds.
+const SHOULDER_CREEP: i64 = 60;
+const STAND_UP_ROUNDS_MAX: usize = 14;
 /// Planned poses must keep this distance (m) from the table and from the arm itself.
 const PLAN_CLEARANCE: f64 = 0.012;
 
@@ -196,6 +209,8 @@ struct Joint {
     speed: i64,
     /// Present load, 0.1 % of duty, positive = pushing towards larger positions.
     load: i64,
+    /// Present load, smoothed over about 0.15 s (the arm rings for a moment after a push).
+    load_avg: f64,
     torque_on: bool,
     /// Goal position register (displayed frame).
     goal: i64,
@@ -296,12 +311,18 @@ struct AnyPose<'a> {
     yields: u32,
     /// Load and position of the shoulder (motor 2) when the running move started, and for how
     /// many samples in a row the move has loaded it too much (see `shoulder_giving_way`).
-    shoulder_start: (i64, i64),
+    shoulder_start: (f64, i64),
     shoulder_count: u32,
     /// True when the last gravity wiggle of motor 2 showed that the shoulder holds the arm in
     /// free air: it moved freely both ways, or it carried a large load of the same sign both
     /// ways. False when it leans on the table or a stop, and before the first wiggle.
     shoulder_free: bool,
+    /// Sign of the load with which the shoulder holds the arm against gravity ("uphill"), from
+    /// the last gravity wiggle that showed the weight clearly; 0 = not known yet. The arm stays
+    /// on one side of the vertical between such wiggles, so the sign stays valid when the
+    /// shoulder later leans on the table. A load of this sign is weight; a load of the other
+    /// sign is a fight with the table.
+    shoulder_uphill: i64,
     /// Where the running sweep expects its stop; it slows down shortly before.
     slow_at: Option<i64>,
     /// EEPROM values changed for the run: (motor index, address, original bytes).
@@ -390,9 +411,10 @@ pub(super) async fn run_any_pose_calibration(
         overloaded: None,
         overload_count: 0,
         yields: 0,
-        shoulder_start: (0, 0),
+        shoulder_start: (0.0, 0),
         shoulder_count: 0,
         shoulder_free: false,
+        shoulder_uphill: 0,
         slow_at: None,
         restore: Vec::new(),
     };
@@ -475,6 +497,7 @@ impl AnyPose<'_> {
             j.speed = (speed & 0x7FFF) as i64 * if speed & 0x8000 != 0 { -1 } else { 1 };
             let load = rd16(RamRegister::PresentLoad.address());
             j.load = (load & 0x3FF) as i64 * if load & 0x400 != 0 { -1 } else { 1 };
+            j.load_avg = if j.seen { j.load_avg + LOAD_SMOOTHING * (j.load as f64 - j.load_avg) } else { j.load as f64 };
             j.torque_on = s[RamRegister::TorqueEnable.address() as usize] != 0;
             j.goal = crate::protocol::get_motor_goal_position(s) as i64;
             j.voltage = s[RamRegister::PresentVoltage.address() as usize] as f64 / 10.0;
@@ -825,7 +848,7 @@ impl AnyPose<'_> {
         let holder = [J2, J3, J4].into_iter().find(|&h| {
             !moving.contains(&h)
                 // A leader shoulder in free air never gives way (see `shoulder_giving_way`).
-                && !(self.leader && self.shoulder_free && h == J2)
+                && !(h == J2 && self.shoulder_watched())
                 && self.j[h].torque_on
                 && self.j[h].load.abs() as f64 >= 0.93 * self.j[h].limit_written.unwrap_or(1000) as f64
         });
@@ -866,18 +889,30 @@ impl AnyPose<'_> {
     /// - or the shoulder is at its limit and has sunk `SHOULDER_SINK` steps.
     fn shoulder_giving_way(&mut self, moving: &[usize]) -> bool {
         let m = &self.j[J2];
-        if !self.leader || !self.shoulder_free || moving.contains(&J2) || !m.torque_on {
+        if !self.shoulder_watched() || moving.contains(&J2) || !m.torque_on {
             self.shoulder_count = 0;
             return false;
         }
         let limit = m.limit_written.unwrap_or(1000) as f64;
         let (load0, u0) = self.shoulder_start;
         let load = m.load.abs() as f64;
-        let loaded = load >= SHOULDER_SOFT * limit && load >= load0.abs() as f64 + SHOULDER_GROWTH;
+        // Smoothed loads here: one sample at the peak of a ring would hide the growth.
+        let smooth = m.load_avg.abs();
+        let loaded = smooth >= SHOULDER_SOFT * limit && smooth >= load0.abs() + SHOULDER_GROWTH;
         // Sinking = moving against its own push.
         let sunk = load >= 0.93 * limit && (u0 - m.u) * m.load.signum() >= SHOULDER_SINK;
         self.shoulder_count = if loaded || sunk { self.shoulder_count + 1 } else { 0 };
         self.shoulder_count >= 4
+    }
+
+    /// True when the shoulder of a leader must not give way: its last wiggle found it in free
+    /// air, or its load right now is large and has the sign of the weight of the arm (the
+    /// other motors may have lifted the arm off the table since that wiggle).
+    fn shoulder_watched(&self) -> bool {
+        let m = &self.j[J2];
+        let heavy = SHOULDER_CARRIES * m.limit_written.unwrap_or(1000) as f64;
+        let weight = self.shoulder_uphill != 0 && m.load_avg * self.shoulder_uphill as f64 >= heavy;
+        self.leader && (self.shoulder_free || weight)
     }
 
     /// Called when a move starts: clears the holder watch.
@@ -885,8 +920,53 @@ impl AnyPose<'_> {
         self.overloaded = None;
         self.overload_count = 0;
         self.yields = 0;
-        self.shoulder_start = (self.j[J2].load, self.j[J2].u);
+        self.shoulder_start = (self.j[J2].load_avg, self.j[J2].u);
         self.shoulder_count = 0;
+    }
+
+    /// Weight test for the shoulder of a leader that holds a large load: is that the weight of
+    /// the arm (true) or a fight with the table or a stop (false)?
+    ///
+    /// The goal of the shoulder is let back a few steps at a time. Against a contact the load
+    /// drops and the shoulder stays where it is. Under weight the load stays and the shoulder
+    /// starts to sink; the test ends after `WEIGHT_TEST_SINK` steps (half a degree) and the
+    /// goal goes back to where it was. A shoulder found to carry the arm is watched from then
+    /// on (`shoulder_giving_way`) and does not give way.
+    async fn shoulder_carries_weight(&mut self) -> CalResult<bool> {
+        const WEIGHT_TEST_SINK: i64 = 6;
+        self.wait_fresh(&[J2]).await?;
+        let m = self.j[J2];
+        let push: i64 = if m.load_avg >= 0.0 { 1 } else { -1 };
+        let (u0, load0) = (m.u, m.load_avg.abs());
+        let goal = m.u + (m.goal - m.displayed);
+        let mut back = 0;
+        let mut weight = false;
+        loop {
+            let now = self.j[J2];
+            let sunk = (u0 - now.u) * push;
+            if sunk >= WEIGHT_TEST_SINK {
+                weight = now.load as f64 * push as f64 >= 0.7 * load0;
+                break;
+            }
+            // Load gone without sinking, or the goal is back at the position: a contact.
+            if (now.load as f64 * push as f64) < 0.7 * load0 || (goal - push * back - now.u) * push <= 0 {
+                break;
+            }
+            back += 2;
+            self.set_goals(&[(J2, goal - push * back)]).await?;
+            self.wait_fresh(&[J2]).await?;
+        }
+        self.set_goals(&[(J2, goal)]).await?;
+        self.pause(200).await?;
+        log::debug!(
+            "Motor 2 weight test: load {:.0}, goal let back {} steps, sank {} -> {}",
+            load0 * push as f64, back, (u0 - self.j[J2].u) * push, if weight { "carries the arm" } else { "contact" }
+        );
+        if weight {
+            self.shoulder_free = true;
+            self.shoulder_uphill = push;
+        }
+        Ok(weight)
     }
 
     /// Watches the holding motors while others move. A holder at its limit first gives way
@@ -1206,12 +1286,22 @@ impl AnyPose<'_> {
         if shoulder {
             lead = ((self.j[j].goal - self.j[j].displayed) * dir).clamp(-MAX_LEAD, MAX_LEAD);
         }
+        // Did it already hold a large load in the direction of this push before the push?
+        let heavy = SHOULDER_CARRIES * self.j[j].limit_written.unwrap_or(1000) as f64;
+        let carried = shoulder && self.shoulder_uphill == dir && self.j[j].load_avg * dir as f64 >= heavy;
         let mut waited = 0;
         self.start_guard();
         loop {
             if let Some(holder) = self.guard_holders(&[j]).await? {
-                self.stop_here(&[j]).await?;
-                self.pause(200).await?;
+                if self.leader && holder == J2 {
+                    // The shoulder cannot take what this push moved onto it: straight back to
+                    // where the push began, before the shoulder sinks further.
+                    self.set_goals(&[(j, p0)]).await?;
+                    self.pause(350).await?;
+                } else {
+                    self.stop_here(&[j]).await?;
+                    self.pause(200).await?;
+                }
                 self.overloaded = Some(holder);
                 return Ok(false);
             }
@@ -1234,7 +1324,10 @@ impl AnyPose<'_> {
                     // (A leader shoulder that was pushed back while it pushed with all it has
                     // is not at an obstacle: the weight of the arm is more than it can lift.
                     // It keeps its goal and holds what it can.)
-                    if !(shoulder && (self.j[j].u - p0) * dir <= -SHOULDER_PUSHED_BACK) {
+                    // (The same when it held a large load this way before the push: letting go
+                    // of a load it carried would drop it.)
+                    let pushed_back = shoulder && (self.j[j].u - p0) * dir <= -SHOULDER_PUSHED_BACK;
+                    if !(pushed_back || carried) {
                         self.set_goals(&[(j, self.j[j].u - dir * 12)]).await?;
                     }
                     self.pause(250).await?;
@@ -1258,6 +1351,36 @@ impl AnyPose<'_> {
         let saturated = 850.0 * self.limit[j];
         let mut load = [0.0; 2]; // [after a move towards -, after a move towards +]
         let mut ok = [false; 2];
+        let near_limit = SHOULDER_SOFT * self.j[J2].limit_written.unwrap_or(1000) as f64;
+        let near = self.leader && j == J2 && self.j[J2].torque_on && self.j[J2].load_avg.abs() >= near_limit;
+        if near && self.shoulder_carries_weight().await? {
+            // A shoulder that holds with nearly all it has is never moved downhill by a
+            // wiggle: friction is part of what holds it, and it would not catch the arm
+            // again. (The weight test above has told weight from a contact.) Only the leg
+            // uphill. If it cannot move that way, the reading is "the same large load both
+            // ways", which `raise` reports as too weak.
+            let dir: i64 = if self.j[J2].load_avg >= 0.0 { 1 } else { -1 };
+            let moved = self.nudge_inner(j, dir, W).await;
+            let reading = match moved {
+                Ok(_) if self.overloaded.is_none() => self.mean_load(j).await,
+                _ => Ok(self.j[J2].load_avg),
+            };
+            self.set_limit(j, self.hold[j]).await?;
+            let moved = moved? && self.overloaded.is_none() && (self.j[j].u - p0) * dir >= W / 2;
+            let reading = reading?;
+            if moved {
+                // It moved up against that load: this is weight, not a wedge.
+                self.shoulder_free = true;
+                self.shoulder_uphill = dir;
+            }
+            let up_ok = moved && reading.abs() < saturated;
+            return Ok(Gravity {
+                l_plus: reading,
+                l_minus: reading,
+                plus_ok: up_ok && dir > 0,
+                minus_ok: up_ok && dir < 0,
+            });
+        }
         for (leg, dir) in [(0, -last_dir), (1, last_dir)] {
             let k = if dir > 0 { 1 } else { 0 };
             let travel = if leg == 0 { W } else { ((p0 + dir * W) - self.j[j].u) * dir };
@@ -1284,6 +1407,11 @@ impl AnyPose<'_> {
             let heavy = SHOULDER_CARRIES * 1000.0 * self.limit[J2];
             let carrying = load[0] * load[1] > 0.0 && load[0].abs().min(load[1].abs()) >= heavy;
             self.shoulder_free = free || carrying;
+            // Which way is uphill: only from a reading that shows the weight clearly.
+            let g = 0.5 * (load[0] + load[1]);
+            if carrying || (free && g.abs() >= SHOULDER_UPHILL * 1000.0 * self.limit[J2]) {
+                self.shoulder_uphill = if g > 0.0 { 1 } else { -1 };
+            }
         }
         Ok(Gravity {
             l_plus: load[1],
@@ -1341,6 +1469,13 @@ impl AnyPose<'_> {
                 prev = None;
                 continue;
             }
+            let weak_at = if self.leader { 0.6 } else { 0.85 };
+            let heavy_both = m.l_plus * m.l_minus > 0.0 && m.l_plus.abs().min(m.l_minus.abs()) > weak_at * limit;
+            if self.leader && j == J2 && !m.plus_ok && !m.minus_ok && heavy_both {
+                // Neither way, with the same large load: the weight of the arm is all the
+                // shoulder can hold. (Wedged between two contacts the loads differ in sign.)
+                return Ok(Raise::Weak);
+            }
             // With one side blocked the arm rests on something; the free side tells the direction.
             let g = match (m.plus_ok, m.minus_ok) {
                 (true, true) => 0.5 * (m.l_plus + m.l_minus),
@@ -1377,8 +1512,7 @@ impl AnyPose<'_> {
                 }
             }
             if (dir > 0 && !m.plus_ok) || (dir < 0 && !m.minus_ok) {
-                let weak_at = if self.leader { 0.6 } else { 0.85 };
-                if j == J2 && m.l_plus * m.l_minus > 0.0 && m.l_plus.abs().min(m.l_minus.abs()) > weak_at * limit {
+                if j == J2 && heavy_both {
                     // The shoulder carries a load close to its limit after both legs of the
                     // wiggle: that is the weight of the arm, not a stop or the table. A step
                     // "away from the block" would be a step downhill that it cannot catch.
@@ -1391,8 +1525,21 @@ impl AnyPose<'_> {
                     // the block once and look again: off the table the reading is true; at a
                     // real stop the next reading leads straight back to it.
                     stepped_back = true;
+                    let shoulder_before = self.j[J2].load_avg.abs();
                     self.nudge(j, -dir, (deg(30.0) * TICKS_PER_RAD) as i64).await?;
-                    if self.overloaded.is_none() {
+                    let stopped = self.overloaded.is_some();
+                    // Also when the step went through but left the shoulder close to its
+                    // limit: the next wiggle of this motor would be one push too many.
+                    if self.leader {
+                        self.pause(200).await?;
+                    }
+                    let shoulder_now = self.j[J2].load_avg.abs();
+                    let soft = SHOULDER_SOFT * self.j[J2].limit_written.unwrap_or(1000) as f64;
+                    let loaded = j != J2
+                        && self.shoulder_watched()
+                        && shoulder_now >= soft
+                        && shoulder_now >= shoulder_before + SHOULDER_GROWTH;
+                    if !stopped && !loaded {
                         prev = None;
                         continue;
                     }
@@ -1794,8 +1941,9 @@ impl AnyPose<'_> {
             info!("Motor 2 is at its torque limit just holding the arm; folding the arm first");
         }
         let mut last = [Raise::Balanced; JOINTS];
-        for round in 0..STAND_UP_ROUNDS {
+        for round in 0..STAND_UP_ROUNDS_MAX {
             let mut settled = true;
+            let shoulder_before = self.j[J2].u;
             for j in [J4, J3, J2] {
                 self.wait_fresh(&[j]).await?;
                 let before = self.j[j].u;
@@ -1813,6 +1961,12 @@ impl AnyPose<'_> {
                 last[j] = result;
             }
             if settled {
+                break;
+            }
+            // After the normal number of rounds only a shoulder that is still creeping uphill
+            // with all its torque (it wins, slowly) gets more rounds.
+            let creeping = last[J2] == Raise::Weak && (self.j[J2].u - shoulder_before).abs() >= SHOULDER_CREEP;
+            if round + 1 >= STAND_UP_ROUNDS && !creeping {
                 break;
             }
         }
