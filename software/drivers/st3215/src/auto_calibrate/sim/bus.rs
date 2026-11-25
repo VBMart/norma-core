@@ -25,8 +25,35 @@ pub const SIM_SERIAL: &str = "SIM-ELROBOT";
 const SLOT: Duration = Duration::from_millis(3);
 const STAMP_BASE_NS: u64 = 1_000_000_000;
 
+/// One recorded moment of a run, for the animation page.
+pub struct Frame {
+    pub t: f64,
+    /// Both end points of every capsule of the arm model, in mm (world frame, z up).
+    pub ends: Vec<[f64; 6]>,
+    /// Position of every joint axis (motor), in mm.
+    pub joints: [[f64; 3]; JOINTS],
+    /// Motor duty in % (sign = direction), per motor.
+    pub duty: [i32; JOINTS],
+    /// Torque-on bits, motor 1 = bit 0.
+    pub on: u8,
+    /// Index into `Recording::phases`.
+    pub phase: usize,
+    /// Largest contact force with the table or the arm itself in this frame (N).
+    pub contact: f64,
+}
+
+#[derive(Default)]
+pub struct Recording {
+    pub period: f64,
+    pub next: f64,
+    pub frames: Vec<Frame>,
+    pub phases: Vec<String>,
+}
+
 pub struct SimBus {
     pub world: Arc<Mutex<World>>,
+    /// Set when the run is recorded (see `harness::record_trial`).
+    pub recording: Option<Mutex<Recording>>,
     queue: Mutex<VecDeque<TxEnvelope>>,
     state: Mutex<InferenceState>,
     tx: watch::Sender<InferenceState>,
@@ -38,7 +65,8 @@ pub struct SimBus {
 
 impl SimBus {
     /// Must be called inside a tokio runtime (uses its clock).
-    pub fn new(world: World) -> (Arc<Self>, watch::Receiver<InferenceState>) {
+    /// With `Some(period)` the true arm pose is recorded every `period` seconds.
+    pub fn with_recording(world: World, period: Option<f64>) -> (Arc<Self>, watch::Receiver<InferenceState>) {
         let mut world = world;
         for i in 0..JOINTS {
             world.sample_registers(i);
@@ -66,6 +94,7 @@ impl SimBus {
         let (tx, rx) = watch::channel(state.clone());
         let bus = Arc::new(Self {
             world: Arc::new(Mutex::new(world)),
+            recording: period.map(|p| Mutex::new(Recording { period: p, ..Default::default() })),
             queue: Mutex::new(VecDeque::new()),
             state: Mutex::new(state),
             tx,
@@ -86,6 +115,10 @@ impl SimBus {
         // `SIM_TRACE=<seconds>` prints the true pose and motor duties at that interval.
         let trace: Option<f64> = std::env::var("SIM_TRACE").ok().and_then(|v| v.parse().ok());
         let mut next_trace = 0.0;
+        // Bus faults of the check model: slots in which the bus is busy with a time-out or a
+        // retry, and a reply that arrives late (published after the busy slots).
+        let mut busy_slots = 0u32;
+        let mut late_reply: Option<(usize, Bytes)> = None;
         loop {
             tokio::time::sleep(SLOT).await;
             if self.stop.load(Ordering::Relaxed) {
@@ -95,6 +128,14 @@ impl SimBus {
             let snapshot = {
                 let mut world = self.world.lock();
                 world.advance(SLOT.as_secs_f64());
+                if let Some(rec) = &self.recording {
+                    let mut rec = rec.lock();
+                    if world.t >= rec.next {
+                        rec.next = world.t + rec.period;
+                        let frame = world.record_frame(&mut rec.phases);
+                        rec.frames.push(frame);
+                    }
+                }
                 if let Some(period) = trace {
                     if world.t >= next_trace {
                         next_trace = world.t + period;
@@ -110,8 +151,40 @@ impl SimBus {
                 }
                 let mut state = self.state.lock();
                 let motors = &mut state.buses[0].motors;
+                if busy_slots > 0 {
+                    busy_slots -= 1;
+                    if busy_slots > 0 {
+                        continue;
+                    }
+                }
+                if let Some((i, reg)) = late_reply.take() {
+                    motors[i].state = reg;
+                    motors[i].monotonic_stamp_ns = stamp;
+                }
+                // (drop, late, busy slots) for this transaction.
+                let fault = match world.check.as_mut().filter(|c| c.cfg.bus_faults) {
+                    Some(c) => {
+                        let r = c.bus_rng.uniform();
+                        let extra = c.bus_rng.uniform();
+                        if r < 0.004 {
+                            // No reply: the port waits out its 20 ms time-out, then moves on.
+                            (true, false, 7)
+                        } else if r < 0.019 {
+                            // Late reply: 1-3 extra slots.
+                            (false, true, 2 + (extra * 3.0) as u32)
+                        } else if r < 0.0192 {
+                            // A USB / scheduling hiccup of 50-150 ms.
+                            (false, true, 17 + (extra * 34.0) as u32)
+                        } else {
+                            (false, false, 0)
+                        }
+                    }
+                    None => (false, false, 0),
+                };
                 let command = self.queue.lock().pop_front();
                 if let Some(cmd) = command {
+                    // A command is retried by the port until it is through: it only gets late.
+                    busy_slots = fault.2;
                     for id in world.apply_command(&cmd) {
                         if let Some(m) = motors.iter_mut().find(|m| m.id == id) {
                             m.last_command = Some(InferenceCommandState {
@@ -125,8 +198,15 @@ impl SimBus {
                     next_motor = (next_motor + 1) % JOINTS;
                     world.sample_registers(i);
                     let m = &mut motors[i];
-                    m.state = Bytes::copy_from_slice(&world.servos[i].reg[..REG_LEN]);
-                    m.monotonic_stamp_ns = stamp;
+                    busy_slots = fault.2;
+                    if fault.0 {
+                        // Dropped: the motor keeps its old sample and stamp.
+                    } else if fault.1 {
+                        late_reply = Some((i, Bytes::copy_from_slice(&world.servos[i].reg[..REG_LEN])));
+                    } else {
+                        m.state = Bytes::copy_from_slice(&world.servos[i].reg[..REG_LEN]);
+                        m.monotonic_stamp_ns = stamp;
+                    }
                     m.error = (world.servos[i].status != 0).then(|| St3215Error {
                         description: format!("servo status 0x{:02X}", world.servos[i].status),
                         ..Default::default()
