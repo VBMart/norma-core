@@ -40,10 +40,15 @@ describe('ST3215 model catalog', () => {
   });
 
   it('rejects motor counts with no registered model', () => {
-    expect(resolveSt3215Model(makeBus(5))).toBeNull();
-    expect(listSt3215Models(makeBus(5))).toEqual([]);
-    expect(supportsSt3215Bus(makeBus(5))).toBe(false);
+    expect(resolveSt3215Model(makeBus(7))).toBeNull();
+    expect(listSt3215Models(makeBus(7))).toEqual([]);
+    expect(supportsSt3215Bus(makeBus(7))).toBe(false);
     expect(supportsSt3215Bus(makeBus(6))).toBe(true);
+  });
+
+  it('resolves a five-motor bus to the lamp, the only five-motor model', () => {
+    expect(resolveSt3215Model(makeBus(5))?.id).toBe('lamp');
+    expect(listSt3215Models(makeBus(5)).map((model) => model.id)).toEqual(['lamp']);
   });
 
   it('resolves kinematics by joint count with the same default and override rules', () => {
