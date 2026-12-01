@@ -203,6 +203,7 @@ export const commands = $root.commands = (() => {
                 case 6:
                 case 7:
                 case 8:
+                case 9:
                     break;
                 }
             if (message.body != null && message.hasOwnProperty("body"))
@@ -274,6 +275,10 @@ export const commands = $root.commands = (() => {
             case "STC_WIFI_LAMP_COMMAND":
             case 8:
                 message.type = 8;
+                break;
+            case "STC_HOME_LIGHTS_COMMAND":
+            case 9:
+                message.type = 9;
                 break;
             }
             if (object.body != null)
@@ -744,6 +749,8 @@ export const drivers = $root.drivers = (() => {
      * @property {number} QDT_ARDUINO_NICLA_SENSE_ME_RX=59 QDT_ARDUINO_NICLA_SENSE_ME_RX value
      * @property {number} QDT_WIFI_LAMP_TX=60 QDT_WIFI_LAMP_TX value
      * @property {number} QDT_WIFI_LAMP_RX=61 QDT_WIFI_LAMP_RX value
+     * @property {number} QDT_HOME_LIGHTS_TX=62 QDT_HOME_LIGHTS_TX value
+     * @property {number} QDT_HOME_LIGHTS_RX=63 QDT_HOME_LIGHTS_RX value
      */
     drivers.QueueDataType = (function() {
         const valuesById = {}, values = Object.create(valuesById);
@@ -779,6 +786,8 @@ export const drivers = $root.drivers = (() => {
         values[valuesById[59] = "QDT_ARDUINO_NICLA_SENSE_ME_RX"] = 59;
         values[valuesById[60] = "QDT_WIFI_LAMP_TX"] = 60;
         values[valuesById[61] = "QDT_WIFI_LAMP_RX"] = 61;
+        values[valuesById[62] = "QDT_HOME_LIGHTS_TX"] = 62;
+        values[valuesById[63] = "QDT_HOME_LIGHTS_RX"] = 63;
         return values;
     })();
 
@@ -795,6 +804,7 @@ export const drivers = $root.drivers = (() => {
      * @property {number} STC_PWM_OUTPUT_COMMAND=6 STC_PWM_OUTPUT_COMMAND value
      * @property {number} STC_USB_VIDEO_COMMAND=7 STC_USB_VIDEO_COMMAND value
      * @property {number} STC_WIFI_LAMP_COMMAND=8 STC_WIFI_LAMP_COMMAND value
+     * @property {number} STC_HOME_LIGHTS_COMMAND=9 STC_HOME_LIGHTS_COMMAND value
      */
     drivers.StationCommandType = (function() {
         const valuesById = {}, values = Object.create(valuesById);
@@ -807,6 +817,7 @@ export const drivers = $root.drivers = (() => {
         values[valuesById[6] = "STC_PWM_OUTPUT_COMMAND"] = 6;
         values[valuesById[7] = "STC_USB_VIDEO_COMMAND"] = 7;
         values[valuesById[8] = "STC_WIFI_LAMP_COMMAND"] = 8;
+        values[valuesById[9] = "STC_HOME_LIGHTS_COMMAND"] = 9;
         return values;
     })();
 
@@ -1383,6 +1394,8 @@ export const inference = $root.inference = (() => {
                     case 59:
                     case 60:
                     case 61:
+                    case 62:
+                    case 63:
                         break;
                     }
                 return null;
@@ -1545,6 +1558,14 @@ export const inference = $root.inference = (() => {
                 case "QDT_WIFI_LAMP_RX":
                 case 61:
                     message.type = 61;
+                    break;
+                case "QDT_HOME_LIGHTS_TX":
+                case 62:
+                    message.type = 62;
+                    break;
+                case "QDT_HOME_LIGHTS_RX":
+                case 63:
+                    message.type = 63;
                     break;
                 }
                 return message;
@@ -46043,6 +46064,2505 @@ export const pwm_output = $root.pwm_output = (() => {
     })();
 
     return pwm_output;
+})();
+
+export const home_lights = $root.home_lights = (() => {
+
+    /**
+     * Namespace home_lights.
+     * @exports home_lights
+     * @namespace
+     */
+    const home_lights = {};
+
+    /**
+     * HomeLightsSignalType enum.
+     * @name home_lights.HomeLightsSignalType
+     * @enum {number}
+     * @property {number} HOME_LIGHTS_SIGNAL_TYPE_UNSPECIFIED=0 HOME_LIGHTS_SIGNAL_TYPE_UNSPECIFIED value
+     * @property {number} HOME_LIGHTS_STATE=1 HOME_LIGHTS_STATE value
+     * @property {number} HOME_LIGHTS_COMMAND=2 HOME_LIGHTS_COMMAND value
+     * @property {number} HOME_LIGHTS_COMMAND_SUCCESS=3 HOME_LIGHTS_COMMAND_SUCCESS value
+     * @property {number} HOME_LIGHTS_COMMAND_REJECTED=4 HOME_LIGHTS_COMMAND_REJECTED value
+     * @property {number} HOME_LIGHTS_COMMAND_FAILED=5 HOME_LIGHTS_COMMAND_FAILED value
+     * @property {number} HOME_LIGHTS_SERVICE_ERROR=6 HOME_LIGHTS_SERVICE_ERROR value
+     */
+    home_lights.HomeLightsSignalType = (function() {
+        const valuesById = {}, values = Object.create(valuesById);
+        values[valuesById[0] = "HOME_LIGHTS_SIGNAL_TYPE_UNSPECIFIED"] = 0;
+        values[valuesById[1] = "HOME_LIGHTS_STATE"] = 1;
+        values[valuesById[2] = "HOME_LIGHTS_COMMAND"] = 2;
+        values[valuesById[3] = "HOME_LIGHTS_COMMAND_SUCCESS"] = 3;
+        values[valuesById[4] = "HOME_LIGHTS_COMMAND_REJECTED"] = 4;
+        values[valuesById[5] = "HOME_LIGHTS_COMMAND_FAILED"] = 5;
+        values[valuesById[6] = "HOME_LIGHTS_SERVICE_ERROR"] = 6;
+        return values;
+    })();
+
+    home_lights.Lamp = (function() {
+
+        /**
+         * Properties of a Lamp.
+         * @memberof home_lights
+         * @interface ILamp
+         * @property {string|null} [id] Lamp id
+         * @property {string|null} [name] Lamp name
+         * @property {string|null} [room] Lamp room
+         * @property {string|null} [model] Lamp model
+         * @property {number|null} [ctMin] Lamp ctMin
+         * @property {number|null} [ctMax] Lamp ctMax
+         * @property {boolean|null} [online] Lamp online
+         * @property {boolean|null} [power] Lamp power
+         * @property {number|null} [brightness] Lamp brightness
+         * @property {number|null} [ct] Lamp ct
+         * @property {string|null} [error] Lamp error
+         */
+
+        /**
+         * Constructs a new Lamp.
+         * @memberof home_lights
+         * @classdesc Represents a Lamp.
+         * @implements ILamp
+         * @constructor
+         * @param {home_lights.ILamp=} [properties] Properties to set
+         */
+        function Lamp(properties) {
+            if (properties)
+                for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                        this[keys[i]] = properties[keys[i]];
+        }
+
+        /**
+         * Lamp id.
+         * @member {string} id
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.id = "";
+
+        /**
+         * Lamp name.
+         * @member {string} name
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.name = "";
+
+        /**
+         * Lamp room.
+         * @member {string} room
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.room = "";
+
+        /**
+         * Lamp model.
+         * @member {string} model
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.model = "";
+
+        /**
+         * Lamp ctMin.
+         * @member {number} ctMin
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.ctMin = 0;
+
+        /**
+         * Lamp ctMax.
+         * @member {number} ctMax
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.ctMax = 0;
+
+        /**
+         * Lamp online.
+         * @member {boolean} online
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.online = false;
+
+        /**
+         * Lamp power.
+         * @member {boolean} power
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.power = false;
+
+        /**
+         * Lamp brightness.
+         * @member {number} brightness
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.brightness = 0;
+
+        /**
+         * Lamp ct.
+         * @member {number} ct
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.ct = 0;
+
+        /**
+         * Lamp error.
+         * @member {string} error
+         * @memberof home_lights.Lamp
+         * @instance
+         */
+        Lamp.prototype.error = "";
+
+        /**
+         * Creates a new Lamp instance using the specified properties.
+         * @function create
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {home_lights.ILamp=} [properties] Properties to set
+         * @returns {home_lights.Lamp} Lamp instance
+         */
+        Lamp.create = function create(properties) {
+            return new Lamp(properties);
+        };
+
+        /**
+         * Encodes the specified Lamp message. Does not implicitly {@link home_lights.Lamp.verify|verify} messages.
+         * @function encode
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {home_lights.ILamp} message Lamp message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        Lamp.encode = function encode(message, writer) {
+            if (!writer)
+                writer = $Writer.create();
+            if (message.id != null && Object.hasOwnProperty.call(message, "id"))
+                writer.uint32(/* id 1, wireType 2 =*/10).string(message.id);
+            if (message.name != null && Object.hasOwnProperty.call(message, "name"))
+                writer.uint32(/* id 2, wireType 2 =*/18).string(message.name);
+            if (message.room != null && Object.hasOwnProperty.call(message, "room"))
+                writer.uint32(/* id 3, wireType 2 =*/26).string(message.room);
+            if (message.model != null && Object.hasOwnProperty.call(message, "model"))
+                writer.uint32(/* id 4, wireType 2 =*/34).string(message.model);
+            if (message.ctMin != null && Object.hasOwnProperty.call(message, "ctMin"))
+                writer.uint32(/* id 5, wireType 0 =*/40).uint32(message.ctMin);
+            if (message.ctMax != null && Object.hasOwnProperty.call(message, "ctMax"))
+                writer.uint32(/* id 6, wireType 0 =*/48).uint32(message.ctMax);
+            if (message.online != null && Object.hasOwnProperty.call(message, "online"))
+                writer.uint32(/* id 10, wireType 0 =*/80).bool(message.online);
+            if (message.power != null && Object.hasOwnProperty.call(message, "power"))
+                writer.uint32(/* id 11, wireType 0 =*/88).bool(message.power);
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
+                writer.uint32(/* id 12, wireType 0 =*/96).uint32(message.brightness);
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
+                writer.uint32(/* id 13, wireType 0 =*/104).uint32(message.ct);
+            if (message.error != null && Object.hasOwnProperty.call(message, "error"))
+                writer.uint32(/* id 14, wireType 2 =*/114).string(message.error);
+            return writer;
+        };
+
+        /**
+         * Encodes the specified Lamp message, length delimited. Does not implicitly {@link home_lights.Lamp.verify|verify} messages.
+         * @function encodeDelimited
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {home_lights.ILamp} message Lamp message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        Lamp.encodeDelimited = function encodeDelimited(message, writer) {
+            return this.encode(message, writer).ldelim();
+        };
+
+        /**
+         * Decodes a Lamp message from the specified reader or buffer.
+         * @function decode
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @param {number} [length] Message length if known beforehand
+         * @returns {home_lights.Lamp} Lamp
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        Lamp.decode = function decode(reader, length, error, long) {
+            if (!(reader instanceof $Reader))
+                reader = $Reader.create(reader);
+            if (long === undefined)
+                long = 0;
+            if (long > $Reader.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.Lamp();
+            while (reader.pos < end) {
+                let tag = reader.uint32();
+                if (tag === error)
+                    break;
+                switch (tag >>> 3) {
+                case 1: {
+                        message.id = reader.string();
+                        break;
+                    }
+                case 2: {
+                        message.name = reader.string();
+                        break;
+                    }
+                case 3: {
+                        message.room = reader.string();
+                        break;
+                    }
+                case 4: {
+                        message.model = reader.string();
+                        break;
+                    }
+                case 5: {
+                        message.ctMin = reader.uint32();
+                        break;
+                    }
+                case 6: {
+                        message.ctMax = reader.uint32();
+                        break;
+                    }
+                case 10: {
+                        message.online = reader.bool();
+                        break;
+                    }
+                case 11: {
+                        message.power = reader.bool();
+                        break;
+                    }
+                case 12: {
+                        message.brightness = reader.uint32();
+                        break;
+                    }
+                case 13: {
+                        message.ct = reader.uint32();
+                        break;
+                    }
+                case 14: {
+                        message.error = reader.string();
+                        break;
+                    }
+                default:
+                    reader.skipType(tag & 7, long);
+                    break;
+                }
+            }
+            return message;
+        };
+
+        /**
+         * Decodes a Lamp message from the specified reader or buffer, length delimited.
+         * @function decodeDelimited
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @returns {home_lights.Lamp} Lamp
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        Lamp.decodeDelimited = function decodeDelimited(reader) {
+            if (!(reader instanceof $Reader))
+                reader = new $Reader(reader);
+            return this.decode(reader, reader.uint32());
+        };
+
+        /**
+         * Verifies a Lamp message.
+         * @function verify
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {Object.<string,*>} message Plain object to verify
+         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+         */
+        Lamp.verify = function verify(message, long) {
+            if (typeof message !== "object" || message === null)
+                return "object expected";
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                return "maximum nesting depth exceeded";
+            if (message.id != null && message.hasOwnProperty("id"))
+                if (!$util.isString(message.id))
+                    return "id: string expected";
+            if (message.name != null && message.hasOwnProperty("name"))
+                if (!$util.isString(message.name))
+                    return "name: string expected";
+            if (message.room != null && message.hasOwnProperty("room"))
+                if (!$util.isString(message.room))
+                    return "room: string expected";
+            if (message.model != null && message.hasOwnProperty("model"))
+                if (!$util.isString(message.model))
+                    return "model: string expected";
+            if (message.ctMin != null && message.hasOwnProperty("ctMin"))
+                if (!$util.isInteger(message.ctMin))
+                    return "ctMin: integer expected";
+            if (message.ctMax != null && message.hasOwnProperty("ctMax"))
+                if (!$util.isInteger(message.ctMax))
+                    return "ctMax: integer expected";
+            if (message.online != null && message.hasOwnProperty("online"))
+                if (typeof message.online !== "boolean")
+                    return "online: boolean expected";
+            if (message.power != null && message.hasOwnProperty("power"))
+                if (typeof message.power !== "boolean")
+                    return "power: boolean expected";
+            if (message.brightness != null && message.hasOwnProperty("brightness"))
+                if (!$util.isInteger(message.brightness))
+                    return "brightness: integer expected";
+            if (message.ct != null && message.hasOwnProperty("ct"))
+                if (!$util.isInteger(message.ct))
+                    return "ct: integer expected";
+            if (message.error != null && message.hasOwnProperty("error"))
+                if (!$util.isString(message.error))
+                    return "error: string expected";
+            return null;
+        };
+
+        /**
+         * Creates a Lamp message from a plain object. Also converts values to their respective internal types.
+         * @function fromObject
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {Object.<string,*>} object Plain object
+         * @returns {home_lights.Lamp} Lamp
+         */
+        Lamp.fromObject = function fromObject(object, long) {
+            if (object instanceof $root.home_lights.Lamp)
+                return object;
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let message = new $root.home_lights.Lamp();
+            if (object.id != null)
+                message.id = String(object.id);
+            if (object.name != null)
+                message.name = String(object.name);
+            if (object.room != null)
+                message.room = String(object.room);
+            if (object.model != null)
+                message.model = String(object.model);
+            if (object.ctMin != null)
+                message.ctMin = object.ctMin >>> 0;
+            if (object.ctMax != null)
+                message.ctMax = object.ctMax >>> 0;
+            if (object.online != null)
+                message.online = Boolean(object.online);
+            if (object.power != null)
+                message.power = Boolean(object.power);
+            if (object.brightness != null)
+                message.brightness = object.brightness >>> 0;
+            if (object.ct != null)
+                message.ct = object.ct >>> 0;
+            if (object.error != null)
+                message.error = String(object.error);
+            return message;
+        };
+
+        /**
+         * Creates a plain object from a Lamp message. Also converts values to other types if specified.
+         * @function toObject
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {home_lights.Lamp} message Lamp
+         * @param {$protobuf.IConversionOptions} [options] Conversion options
+         * @returns {Object.<string,*>} Plain object
+         */
+        Lamp.toObject = function toObject(message, options) {
+            if (!options)
+                options = {};
+            let object = {};
+            if (options.defaults) {
+                object.id = "";
+                object.name = "";
+                object.room = "";
+                object.model = "";
+                object.ctMin = 0;
+                object.ctMax = 0;
+                object.online = false;
+                object.power = false;
+                object.brightness = 0;
+                object.ct = 0;
+                object.error = "";
+            }
+            if (message.id != null && message.hasOwnProperty("id"))
+                object.id = message.id;
+            if (message.name != null && message.hasOwnProperty("name"))
+                object.name = message.name;
+            if (message.room != null && message.hasOwnProperty("room"))
+                object.room = message.room;
+            if (message.model != null && message.hasOwnProperty("model"))
+                object.model = message.model;
+            if (message.ctMin != null && message.hasOwnProperty("ctMin"))
+                object.ctMin = message.ctMin;
+            if (message.ctMax != null && message.hasOwnProperty("ctMax"))
+                object.ctMax = message.ctMax;
+            if (message.online != null && message.hasOwnProperty("online"))
+                object.online = message.online;
+            if (message.power != null && message.hasOwnProperty("power"))
+                object.power = message.power;
+            if (message.brightness != null && message.hasOwnProperty("brightness"))
+                object.brightness = message.brightness;
+            if (message.ct != null && message.hasOwnProperty("ct"))
+                object.ct = message.ct;
+            if (message.error != null && message.hasOwnProperty("error"))
+                object.error = message.error;
+            return object;
+        };
+
+        /**
+         * Converts this Lamp to JSON.
+         * @function toJSON
+         * @memberof home_lights.Lamp
+         * @instance
+         * @returns {Object.<string,*>} JSON object
+         */
+        Lamp.prototype.toJSON = function toJSON() {
+            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+        };
+
+        /**
+         * Gets the default type url for Lamp
+         * @function getTypeUrl
+         * @memberof home_lights.Lamp
+         * @static
+         * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns {string} The default type url
+         */
+        Lamp.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
+            if (typeUrlPrefix === undefined) {
+                typeUrlPrefix = "type.googleapis.com";
+            }
+            return typeUrlPrefix + "/home_lights.Lamp";
+        };
+
+        return Lamp;
+    })();
+
+    home_lights.Preset = (function() {
+
+        /**
+         * Properties of a Preset.
+         * @memberof home_lights
+         * @interface IPreset
+         * @property {string|null} [id] Preset id
+         * @property {string|null} [name] Preset name
+         * @property {number|null} [brightness] Preset brightness
+         * @property {number|null} [ct] Preset ct
+         */
+
+        /**
+         * Constructs a new Preset.
+         * @memberof home_lights
+         * @classdesc Represents a Preset.
+         * @implements IPreset
+         * @constructor
+         * @param {home_lights.IPreset=} [properties] Properties to set
+         */
+        function Preset(properties) {
+            if (properties)
+                for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                        this[keys[i]] = properties[keys[i]];
+        }
+
+        /**
+         * Preset id.
+         * @member {string} id
+         * @memberof home_lights.Preset
+         * @instance
+         */
+        Preset.prototype.id = "";
+
+        /**
+         * Preset name.
+         * @member {string} name
+         * @memberof home_lights.Preset
+         * @instance
+         */
+        Preset.prototype.name = "";
+
+        /**
+         * Preset brightness.
+         * @member {number} brightness
+         * @memberof home_lights.Preset
+         * @instance
+         */
+        Preset.prototype.brightness = 0;
+
+        /**
+         * Preset ct.
+         * @member {number} ct
+         * @memberof home_lights.Preset
+         * @instance
+         */
+        Preset.prototype.ct = 0;
+
+        /**
+         * Creates a new Preset instance using the specified properties.
+         * @function create
+         * @memberof home_lights.Preset
+         * @static
+         * @param {home_lights.IPreset=} [properties] Properties to set
+         * @returns {home_lights.Preset} Preset instance
+         */
+        Preset.create = function create(properties) {
+            return new Preset(properties);
+        };
+
+        /**
+         * Encodes the specified Preset message. Does not implicitly {@link home_lights.Preset.verify|verify} messages.
+         * @function encode
+         * @memberof home_lights.Preset
+         * @static
+         * @param {home_lights.IPreset} message Preset message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        Preset.encode = function encode(message, writer) {
+            if (!writer)
+                writer = $Writer.create();
+            if (message.id != null && Object.hasOwnProperty.call(message, "id"))
+                writer.uint32(/* id 1, wireType 2 =*/10).string(message.id);
+            if (message.name != null && Object.hasOwnProperty.call(message, "name"))
+                writer.uint32(/* id 2, wireType 2 =*/18).string(message.name);
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
+                writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.brightness);
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
+                writer.uint32(/* id 4, wireType 0 =*/32).uint32(message.ct);
+            return writer;
+        };
+
+        /**
+         * Encodes the specified Preset message, length delimited. Does not implicitly {@link home_lights.Preset.verify|verify} messages.
+         * @function encodeDelimited
+         * @memberof home_lights.Preset
+         * @static
+         * @param {home_lights.IPreset} message Preset message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        Preset.encodeDelimited = function encodeDelimited(message, writer) {
+            return this.encode(message, writer).ldelim();
+        };
+
+        /**
+         * Decodes a Preset message from the specified reader or buffer.
+         * @function decode
+         * @memberof home_lights.Preset
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @param {number} [length] Message length if known beforehand
+         * @returns {home_lights.Preset} Preset
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        Preset.decode = function decode(reader, length, error, long) {
+            if (!(reader instanceof $Reader))
+                reader = $Reader.create(reader);
+            if (long === undefined)
+                long = 0;
+            if (long > $Reader.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.Preset();
+            while (reader.pos < end) {
+                let tag = reader.uint32();
+                if (tag === error)
+                    break;
+                switch (tag >>> 3) {
+                case 1: {
+                        message.id = reader.string();
+                        break;
+                    }
+                case 2: {
+                        message.name = reader.string();
+                        break;
+                    }
+                case 3: {
+                        message.brightness = reader.uint32();
+                        break;
+                    }
+                case 4: {
+                        message.ct = reader.uint32();
+                        break;
+                    }
+                default:
+                    reader.skipType(tag & 7, long);
+                    break;
+                }
+            }
+            return message;
+        };
+
+        /**
+         * Decodes a Preset message from the specified reader or buffer, length delimited.
+         * @function decodeDelimited
+         * @memberof home_lights.Preset
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @returns {home_lights.Preset} Preset
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        Preset.decodeDelimited = function decodeDelimited(reader) {
+            if (!(reader instanceof $Reader))
+                reader = new $Reader(reader);
+            return this.decode(reader, reader.uint32());
+        };
+
+        /**
+         * Verifies a Preset message.
+         * @function verify
+         * @memberof home_lights.Preset
+         * @static
+         * @param {Object.<string,*>} message Plain object to verify
+         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+         */
+        Preset.verify = function verify(message, long) {
+            if (typeof message !== "object" || message === null)
+                return "object expected";
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                return "maximum nesting depth exceeded";
+            if (message.id != null && message.hasOwnProperty("id"))
+                if (!$util.isString(message.id))
+                    return "id: string expected";
+            if (message.name != null && message.hasOwnProperty("name"))
+                if (!$util.isString(message.name))
+                    return "name: string expected";
+            if (message.brightness != null && message.hasOwnProperty("brightness"))
+                if (!$util.isInteger(message.brightness))
+                    return "brightness: integer expected";
+            if (message.ct != null && message.hasOwnProperty("ct"))
+                if (!$util.isInteger(message.ct))
+                    return "ct: integer expected";
+            return null;
+        };
+
+        /**
+         * Creates a Preset message from a plain object. Also converts values to their respective internal types.
+         * @function fromObject
+         * @memberof home_lights.Preset
+         * @static
+         * @param {Object.<string,*>} object Plain object
+         * @returns {home_lights.Preset} Preset
+         */
+        Preset.fromObject = function fromObject(object, long) {
+            if (object instanceof $root.home_lights.Preset)
+                return object;
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let message = new $root.home_lights.Preset();
+            if (object.id != null)
+                message.id = String(object.id);
+            if (object.name != null)
+                message.name = String(object.name);
+            if (object.brightness != null)
+                message.brightness = object.brightness >>> 0;
+            if (object.ct != null)
+                message.ct = object.ct >>> 0;
+            return message;
+        };
+
+        /**
+         * Creates a plain object from a Preset message. Also converts values to other types if specified.
+         * @function toObject
+         * @memberof home_lights.Preset
+         * @static
+         * @param {home_lights.Preset} message Preset
+         * @param {$protobuf.IConversionOptions} [options] Conversion options
+         * @returns {Object.<string,*>} Plain object
+         */
+        Preset.toObject = function toObject(message, options) {
+            if (!options)
+                options = {};
+            let object = {};
+            if (options.defaults) {
+                object.id = "";
+                object.name = "";
+                object.brightness = 0;
+                object.ct = 0;
+            }
+            if (message.id != null && message.hasOwnProperty("id"))
+                object.id = message.id;
+            if (message.name != null && message.hasOwnProperty("name"))
+                object.name = message.name;
+            if (message.brightness != null && message.hasOwnProperty("brightness"))
+                object.brightness = message.brightness;
+            if (message.ct != null && message.hasOwnProperty("ct"))
+                object.ct = message.ct;
+            return object;
+        };
+
+        /**
+         * Converts this Preset to JSON.
+         * @function toJSON
+         * @memberof home_lights.Preset
+         * @instance
+         * @returns {Object.<string,*>} JSON object
+         */
+        Preset.prototype.toJSON = function toJSON() {
+            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+        };
+
+        /**
+         * Gets the default type url for Preset
+         * @function getTypeUrl
+         * @memberof home_lights.Preset
+         * @static
+         * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns {string} The default type url
+         */
+        Preset.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
+            if (typeUrlPrefix === undefined) {
+                typeUrlPrefix = "type.googleapis.com";
+            }
+            return typeUrlPrefix + "/home_lights.Preset";
+        };
+
+        return Preset;
+    })();
+
+    /**
+     * PowerChange enum.
+     * @name home_lights.PowerChange
+     * @enum {number}
+     * @property {number} POWER_CHANGE_KEEP=0 POWER_CHANGE_KEEP value
+     * @property {number} POWER_CHANGE_ON=1 POWER_CHANGE_ON value
+     * @property {number} POWER_CHANGE_OFF=2 POWER_CHANGE_OFF value
+     * @property {number} POWER_CHANGE_TOGGLE=3 POWER_CHANGE_TOGGLE value
+     */
+    home_lights.PowerChange = (function() {
+        const valuesById = {}, values = Object.create(valuesById);
+        values[valuesById[0] = "POWER_CHANGE_KEEP"] = 0;
+        values[valuesById[1] = "POWER_CHANGE_ON"] = 1;
+        values[valuesById[2] = "POWER_CHANGE_OFF"] = 2;
+        values[valuesById[3] = "POWER_CHANGE_TOGGLE"] = 3;
+        return values;
+    })();
+
+    home_lights.SetLamp = (function() {
+
+        /**
+         * Properties of a SetLamp.
+         * @memberof home_lights
+         * @interface ISetLamp
+         * @property {home_lights.PowerChange|null} [power] SetLamp power
+         * @property {number|null} [brightness] SetLamp brightness
+         * @property {number|null} [ct] SetLamp ct
+         */
+
+        /**
+         * Constructs a new SetLamp.
+         * @memberof home_lights
+         * @classdesc Represents a SetLamp.
+         * @implements ISetLamp
+         * @constructor
+         * @param {home_lights.ISetLamp=} [properties] Properties to set
+         */
+        function SetLamp(properties) {
+            if (properties)
+                for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                        this[keys[i]] = properties[keys[i]];
+        }
+
+        /**
+         * SetLamp power.
+         * @member {home_lights.PowerChange} power
+         * @memberof home_lights.SetLamp
+         * @instance
+         */
+        SetLamp.prototype.power = 0;
+
+        /**
+         * SetLamp brightness.
+         * @member {number} brightness
+         * @memberof home_lights.SetLamp
+         * @instance
+         */
+        SetLamp.prototype.brightness = 0;
+
+        /**
+         * SetLamp ct.
+         * @member {number} ct
+         * @memberof home_lights.SetLamp
+         * @instance
+         */
+        SetLamp.prototype.ct = 0;
+
+        /**
+         * Creates a new SetLamp instance using the specified properties.
+         * @function create
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {home_lights.ISetLamp=} [properties] Properties to set
+         * @returns {home_lights.SetLamp} SetLamp instance
+         */
+        SetLamp.create = function create(properties) {
+            return new SetLamp(properties);
+        };
+
+        /**
+         * Encodes the specified SetLamp message. Does not implicitly {@link home_lights.SetLamp.verify|verify} messages.
+         * @function encode
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {home_lights.ISetLamp} message SetLamp message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        SetLamp.encode = function encode(message, writer) {
+            if (!writer)
+                writer = $Writer.create();
+            if (message.power != null && Object.hasOwnProperty.call(message, "power"))
+                writer.uint32(/* id 1, wireType 0 =*/8).int32(message.power);
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
+                writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.brightness);
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
+                writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.ct);
+            return writer;
+        };
+
+        /**
+         * Encodes the specified SetLamp message, length delimited. Does not implicitly {@link home_lights.SetLamp.verify|verify} messages.
+         * @function encodeDelimited
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {home_lights.ISetLamp} message SetLamp message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        SetLamp.encodeDelimited = function encodeDelimited(message, writer) {
+            return this.encode(message, writer).ldelim();
+        };
+
+        /**
+         * Decodes a SetLamp message from the specified reader or buffer.
+         * @function decode
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @param {number} [length] Message length if known beforehand
+         * @returns {home_lights.SetLamp} SetLamp
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        SetLamp.decode = function decode(reader, length, error, long) {
+            if (!(reader instanceof $Reader))
+                reader = $Reader.create(reader);
+            if (long === undefined)
+                long = 0;
+            if (long > $Reader.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.SetLamp();
+            while (reader.pos < end) {
+                let tag = reader.uint32();
+                if (tag === error)
+                    break;
+                switch (tag >>> 3) {
+                case 1: {
+                        message.power = reader.int32();
+                        break;
+                    }
+                case 2: {
+                        message.brightness = reader.uint32();
+                        break;
+                    }
+                case 3: {
+                        message.ct = reader.uint32();
+                        break;
+                    }
+                default:
+                    reader.skipType(tag & 7, long);
+                    break;
+                }
+            }
+            return message;
+        };
+
+        /**
+         * Decodes a SetLamp message from the specified reader or buffer, length delimited.
+         * @function decodeDelimited
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @returns {home_lights.SetLamp} SetLamp
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        SetLamp.decodeDelimited = function decodeDelimited(reader) {
+            if (!(reader instanceof $Reader))
+                reader = new $Reader(reader);
+            return this.decode(reader, reader.uint32());
+        };
+
+        /**
+         * Verifies a SetLamp message.
+         * @function verify
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {Object.<string,*>} message Plain object to verify
+         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+         */
+        SetLamp.verify = function verify(message, long) {
+            if (typeof message !== "object" || message === null)
+                return "object expected";
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                return "maximum nesting depth exceeded";
+            if (message.power != null && message.hasOwnProperty("power"))
+                switch (message.power) {
+                default:
+                    return "power: enum value expected";
+                case 0:
+                case 1:
+                case 2:
+                case 3:
+                    break;
+                }
+            if (message.brightness != null && message.hasOwnProperty("brightness"))
+                if (!$util.isInteger(message.brightness))
+                    return "brightness: integer expected";
+            if (message.ct != null && message.hasOwnProperty("ct"))
+                if (!$util.isInteger(message.ct))
+                    return "ct: integer expected";
+            return null;
+        };
+
+        /**
+         * Creates a SetLamp message from a plain object. Also converts values to their respective internal types.
+         * @function fromObject
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {Object.<string,*>} object Plain object
+         * @returns {home_lights.SetLamp} SetLamp
+         */
+        SetLamp.fromObject = function fromObject(object, long) {
+            if (object instanceof $root.home_lights.SetLamp)
+                return object;
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let message = new $root.home_lights.SetLamp();
+            switch (object.power) {
+            default:
+                if (typeof object.power === "number") {
+                    message.power = object.power;
+                    break;
+                }
+                break;
+            case "POWER_CHANGE_KEEP":
+            case 0:
+                message.power = 0;
+                break;
+            case "POWER_CHANGE_ON":
+            case 1:
+                message.power = 1;
+                break;
+            case "POWER_CHANGE_OFF":
+            case 2:
+                message.power = 2;
+                break;
+            case "POWER_CHANGE_TOGGLE":
+            case 3:
+                message.power = 3;
+                break;
+            }
+            if (object.brightness != null)
+                message.brightness = object.brightness >>> 0;
+            if (object.ct != null)
+                message.ct = object.ct >>> 0;
+            return message;
+        };
+
+        /**
+         * Creates a plain object from a SetLamp message. Also converts values to other types if specified.
+         * @function toObject
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {home_lights.SetLamp} message SetLamp
+         * @param {$protobuf.IConversionOptions} [options] Conversion options
+         * @returns {Object.<string,*>} Plain object
+         */
+        SetLamp.toObject = function toObject(message, options) {
+            if (!options)
+                options = {};
+            let object = {};
+            if (options.defaults) {
+                object.power = options.enums === String ? "POWER_CHANGE_KEEP" : 0;
+                object.brightness = 0;
+                object.ct = 0;
+            }
+            if (message.power != null && message.hasOwnProperty("power"))
+                object.power = options.enums === String ? $root.home_lights.PowerChange[message.power] === undefined ? message.power : $root.home_lights.PowerChange[message.power] : message.power;
+            if (message.brightness != null && message.hasOwnProperty("brightness"))
+                object.brightness = message.brightness;
+            if (message.ct != null && message.hasOwnProperty("ct"))
+                object.ct = message.ct;
+            return object;
+        };
+
+        /**
+         * Converts this SetLamp to JSON.
+         * @function toJSON
+         * @memberof home_lights.SetLamp
+         * @instance
+         * @returns {Object.<string,*>} JSON object
+         */
+        SetLamp.prototype.toJSON = function toJSON() {
+            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+        };
+
+        /**
+         * Gets the default type url for SetLamp
+         * @function getTypeUrl
+         * @memberof home_lights.SetLamp
+         * @static
+         * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns {string} The default type url
+         */
+        SetLamp.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
+            if (typeUrlPrefix === undefined) {
+                typeUrlPrefix = "type.googleapis.com";
+            }
+            return typeUrlPrefix + "/home_lights.SetLamp";
+        };
+
+        return SetLamp;
+    })();
+
+    home_lights.ApplyPreset = (function() {
+
+        /**
+         * Properties of an ApplyPreset.
+         * @memberof home_lights
+         * @interface IApplyPreset
+         * @property {string|null} [presetId] ApplyPreset presetId
+         */
+
+        /**
+         * Constructs a new ApplyPreset.
+         * @memberof home_lights
+         * @classdesc Represents an ApplyPreset.
+         * @implements IApplyPreset
+         * @constructor
+         * @param {home_lights.IApplyPreset=} [properties] Properties to set
+         */
+        function ApplyPreset(properties) {
+            if (properties)
+                for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                        this[keys[i]] = properties[keys[i]];
+        }
+
+        /**
+         * ApplyPreset presetId.
+         * @member {string} presetId
+         * @memberof home_lights.ApplyPreset
+         * @instance
+         */
+        ApplyPreset.prototype.presetId = "";
+
+        /**
+         * Creates a new ApplyPreset instance using the specified properties.
+         * @function create
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {home_lights.IApplyPreset=} [properties] Properties to set
+         * @returns {home_lights.ApplyPreset} ApplyPreset instance
+         */
+        ApplyPreset.create = function create(properties) {
+            return new ApplyPreset(properties);
+        };
+
+        /**
+         * Encodes the specified ApplyPreset message. Does not implicitly {@link home_lights.ApplyPreset.verify|verify} messages.
+         * @function encode
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {home_lights.IApplyPreset} message ApplyPreset message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        ApplyPreset.encode = function encode(message, writer) {
+            if (!writer)
+                writer = $Writer.create();
+            if (message.presetId != null && Object.hasOwnProperty.call(message, "presetId"))
+                writer.uint32(/* id 1, wireType 2 =*/10).string(message.presetId);
+            return writer;
+        };
+
+        /**
+         * Encodes the specified ApplyPreset message, length delimited. Does not implicitly {@link home_lights.ApplyPreset.verify|verify} messages.
+         * @function encodeDelimited
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {home_lights.IApplyPreset} message ApplyPreset message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        ApplyPreset.encodeDelimited = function encodeDelimited(message, writer) {
+            return this.encode(message, writer).ldelim();
+        };
+
+        /**
+         * Decodes an ApplyPreset message from the specified reader or buffer.
+         * @function decode
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @param {number} [length] Message length if known beforehand
+         * @returns {home_lights.ApplyPreset} ApplyPreset
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        ApplyPreset.decode = function decode(reader, length, error, long) {
+            if (!(reader instanceof $Reader))
+                reader = $Reader.create(reader);
+            if (long === undefined)
+                long = 0;
+            if (long > $Reader.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.ApplyPreset();
+            while (reader.pos < end) {
+                let tag = reader.uint32();
+                if (tag === error)
+                    break;
+                switch (tag >>> 3) {
+                case 1: {
+                        message.presetId = reader.string();
+                        break;
+                    }
+                default:
+                    reader.skipType(tag & 7, long);
+                    break;
+                }
+            }
+            return message;
+        };
+
+        /**
+         * Decodes an ApplyPreset message from the specified reader or buffer, length delimited.
+         * @function decodeDelimited
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @returns {home_lights.ApplyPreset} ApplyPreset
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        ApplyPreset.decodeDelimited = function decodeDelimited(reader) {
+            if (!(reader instanceof $Reader))
+                reader = new $Reader(reader);
+            return this.decode(reader, reader.uint32());
+        };
+
+        /**
+         * Verifies an ApplyPreset message.
+         * @function verify
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {Object.<string,*>} message Plain object to verify
+         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+         */
+        ApplyPreset.verify = function verify(message, long) {
+            if (typeof message !== "object" || message === null)
+                return "object expected";
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                return "maximum nesting depth exceeded";
+            if (message.presetId != null && message.hasOwnProperty("presetId"))
+                if (!$util.isString(message.presetId))
+                    return "presetId: string expected";
+            return null;
+        };
+
+        /**
+         * Creates an ApplyPreset message from a plain object. Also converts values to their respective internal types.
+         * @function fromObject
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {Object.<string,*>} object Plain object
+         * @returns {home_lights.ApplyPreset} ApplyPreset
+         */
+        ApplyPreset.fromObject = function fromObject(object, long) {
+            if (object instanceof $root.home_lights.ApplyPreset)
+                return object;
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let message = new $root.home_lights.ApplyPreset();
+            if (object.presetId != null)
+                message.presetId = String(object.presetId);
+            return message;
+        };
+
+        /**
+         * Creates a plain object from an ApplyPreset message. Also converts values to other types if specified.
+         * @function toObject
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {home_lights.ApplyPreset} message ApplyPreset
+         * @param {$protobuf.IConversionOptions} [options] Conversion options
+         * @returns {Object.<string,*>} Plain object
+         */
+        ApplyPreset.toObject = function toObject(message, options) {
+            if (!options)
+                options = {};
+            let object = {};
+            if (options.defaults)
+                object.presetId = "";
+            if (message.presetId != null && message.hasOwnProperty("presetId"))
+                object.presetId = message.presetId;
+            return object;
+        };
+
+        /**
+         * Converts this ApplyPreset to JSON.
+         * @function toJSON
+         * @memberof home_lights.ApplyPreset
+         * @instance
+         * @returns {Object.<string,*>} JSON object
+         */
+        ApplyPreset.prototype.toJSON = function toJSON() {
+            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+        };
+
+        /**
+         * Gets the default type url for ApplyPreset
+         * @function getTypeUrl
+         * @memberof home_lights.ApplyPreset
+         * @static
+         * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns {string} The default type url
+         */
+        ApplyPreset.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
+            if (typeUrlPrefix === undefined) {
+                typeUrlPrefix = "type.googleapis.com";
+            }
+            return typeUrlPrefix + "/home_lights.ApplyPreset";
+        };
+
+        return ApplyPreset;
+    })();
+
+    home_lights.Command = (function() {
+
+        /**
+         * Properties of a Command.
+         * @memberof home_lights
+         * @interface ICommand
+         * @property {string|null} [lampId] Command lampId
+         * @property {home_lights.ISetLamp|null} [set] Command set
+         * @property {home_lights.IApplyPreset|null} [preset] Command preset
+         */
+
+        /**
+         * Constructs a new Command.
+         * @memberof home_lights
+         * @classdesc Represents a Command.
+         * @implements ICommand
+         * @constructor
+         * @param {home_lights.ICommand=} [properties] Properties to set
+         */
+        function Command(properties) {
+            if (properties)
+                for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                        this[keys[i]] = properties[keys[i]];
+        }
+
+        /**
+         * Command lampId.
+         * @member {string} lampId
+         * @memberof home_lights.Command
+         * @instance
+         */
+        Command.prototype.lampId = "";
+
+        /**
+         * Command set.
+         * @member {home_lights.ISetLamp|null|undefined} set
+         * @memberof home_lights.Command
+         * @instance
+         */
+        Command.prototype.set = null;
+
+        /**
+         * Command preset.
+         * @member {home_lights.IApplyPreset|null|undefined} preset
+         * @memberof home_lights.Command
+         * @instance
+         */
+        Command.prototype.preset = null;
+
+        /**
+         * Creates a new Command instance using the specified properties.
+         * @function create
+         * @memberof home_lights.Command
+         * @static
+         * @param {home_lights.ICommand=} [properties] Properties to set
+         * @returns {home_lights.Command} Command instance
+         */
+        Command.create = function create(properties) {
+            return new Command(properties);
+        };
+
+        /**
+         * Encodes the specified Command message. Does not implicitly {@link home_lights.Command.verify|verify} messages.
+         * @function encode
+         * @memberof home_lights.Command
+         * @static
+         * @param {home_lights.ICommand} message Command message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        Command.encode = function encode(message, writer) {
+            if (!writer)
+                writer = $Writer.create();
+            if (message.lampId != null && Object.hasOwnProperty.call(message, "lampId"))
+                writer.uint32(/* id 1, wireType 2 =*/10).string(message.lampId);
+            if (message.set != null && Object.hasOwnProperty.call(message, "set"))
+                $root.home_lights.SetLamp.encode(message.set, writer.uint32(/* id 10, wireType 2 =*/82).fork()).ldelim();
+            if (message.preset != null && Object.hasOwnProperty.call(message, "preset"))
+                $root.home_lights.ApplyPreset.encode(message.preset, writer.uint32(/* id 11, wireType 2 =*/90).fork()).ldelim();
+            return writer;
+        };
+
+        /**
+         * Encodes the specified Command message, length delimited. Does not implicitly {@link home_lights.Command.verify|verify} messages.
+         * @function encodeDelimited
+         * @memberof home_lights.Command
+         * @static
+         * @param {home_lights.ICommand} message Command message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        Command.encodeDelimited = function encodeDelimited(message, writer) {
+            return this.encode(message, writer).ldelim();
+        };
+
+        /**
+         * Decodes a Command message from the specified reader or buffer.
+         * @function decode
+         * @memberof home_lights.Command
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @param {number} [length] Message length if known beforehand
+         * @returns {home_lights.Command} Command
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        Command.decode = function decode(reader, length, error, long) {
+            if (!(reader instanceof $Reader))
+                reader = $Reader.create(reader);
+            if (long === undefined)
+                long = 0;
+            if (long > $Reader.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.Command();
+            while (reader.pos < end) {
+                let tag = reader.uint32();
+                if (tag === error)
+                    break;
+                switch (tag >>> 3) {
+                case 1: {
+                        message.lampId = reader.string();
+                        break;
+                    }
+                case 10: {
+                        message.set = $root.home_lights.SetLamp.decode(reader, reader.uint32(), undefined, long + 1);
+                        break;
+                    }
+                case 11: {
+                        message.preset = $root.home_lights.ApplyPreset.decode(reader, reader.uint32(), undefined, long + 1);
+                        break;
+                    }
+                default:
+                    reader.skipType(tag & 7, long);
+                    break;
+                }
+            }
+            return message;
+        };
+
+        /**
+         * Decodes a Command message from the specified reader or buffer, length delimited.
+         * @function decodeDelimited
+         * @memberof home_lights.Command
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @returns {home_lights.Command} Command
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        Command.decodeDelimited = function decodeDelimited(reader) {
+            if (!(reader instanceof $Reader))
+                reader = new $Reader(reader);
+            return this.decode(reader, reader.uint32());
+        };
+
+        /**
+         * Verifies a Command message.
+         * @function verify
+         * @memberof home_lights.Command
+         * @static
+         * @param {Object.<string,*>} message Plain object to verify
+         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+         */
+        Command.verify = function verify(message, long) {
+            if (typeof message !== "object" || message === null)
+                return "object expected";
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                return "maximum nesting depth exceeded";
+            if (message.lampId != null && message.hasOwnProperty("lampId"))
+                if (!$util.isString(message.lampId))
+                    return "lampId: string expected";
+            if (message.set != null && message.hasOwnProperty("set")) {
+                let error = $root.home_lights.SetLamp.verify(message.set, long + 1);
+                if (error)
+                    return "set." + error;
+            }
+            if (message.preset != null && message.hasOwnProperty("preset")) {
+                let error = $root.home_lights.ApplyPreset.verify(message.preset, long + 1);
+                if (error)
+                    return "preset." + error;
+            }
+            return null;
+        };
+
+        /**
+         * Creates a Command message from a plain object. Also converts values to their respective internal types.
+         * @function fromObject
+         * @memberof home_lights.Command
+         * @static
+         * @param {Object.<string,*>} object Plain object
+         * @returns {home_lights.Command} Command
+         */
+        Command.fromObject = function fromObject(object, long) {
+            if (object instanceof $root.home_lights.Command)
+                return object;
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let message = new $root.home_lights.Command();
+            if (object.lampId != null)
+                message.lampId = String(object.lampId);
+            if (object.set != null) {
+                if (typeof object.set !== "object")
+                    throw TypeError(".home_lights.Command.set: object expected");
+                message.set = $root.home_lights.SetLamp.fromObject(object.set, long + 1);
+            }
+            if (object.preset != null) {
+                if (typeof object.preset !== "object")
+                    throw TypeError(".home_lights.Command.preset: object expected");
+                message.preset = $root.home_lights.ApplyPreset.fromObject(object.preset, long + 1);
+            }
+            return message;
+        };
+
+        /**
+         * Creates a plain object from a Command message. Also converts values to other types if specified.
+         * @function toObject
+         * @memberof home_lights.Command
+         * @static
+         * @param {home_lights.Command} message Command
+         * @param {$protobuf.IConversionOptions} [options] Conversion options
+         * @returns {Object.<string,*>} Plain object
+         */
+        Command.toObject = function toObject(message, options) {
+            if (!options)
+                options = {};
+            let object = {};
+            if (options.defaults) {
+                object.lampId = "";
+                object.set = null;
+                object.preset = null;
+            }
+            if (message.lampId != null && message.hasOwnProperty("lampId"))
+                object.lampId = message.lampId;
+            if (message.set != null && message.hasOwnProperty("set"))
+                object.set = $root.home_lights.SetLamp.toObject(message.set, options);
+            if (message.preset != null && message.hasOwnProperty("preset"))
+                object.preset = $root.home_lights.ApplyPreset.toObject(message.preset, options);
+            return object;
+        };
+
+        /**
+         * Converts this Command to JSON.
+         * @function toJSON
+         * @memberof home_lights.Command
+         * @instance
+         * @returns {Object.<string,*>} JSON object
+         */
+        Command.prototype.toJSON = function toJSON() {
+            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+        };
+
+        /**
+         * Gets the default type url for Command
+         * @function getTypeUrl
+         * @memberof home_lights.Command
+         * @static
+         * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns {string} The default type url
+         */
+        Command.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
+            if (typeUrlPrefix === undefined) {
+                typeUrlPrefix = "type.googleapis.com";
+            }
+            return typeUrlPrefix + "/home_lights.Command";
+        };
+
+        return Command;
+    })();
+
+    home_lights.TxEnvelope = (function() {
+
+        /**
+         * Properties of a TxEnvelope.
+         * @memberof home_lights
+         * @interface ITxEnvelope
+         * @property {Long|null} [monotonicStampNs] TxEnvelope monotonicStampNs
+         * @property {Long|null} [localStampNs] TxEnvelope localStampNs
+         * @property {Long|null} [appStartId] TxEnvelope appStartId
+         * @property {Uint8Array|null} [commandId] TxEnvelope commandId
+         * @property {home_lights.ICommand|null} [command] TxEnvelope command
+         */
+
+        /**
+         * Constructs a new TxEnvelope.
+         * @memberof home_lights
+         * @classdesc Represents a TxEnvelope.
+         * @implements ITxEnvelope
+         * @constructor
+         * @param {home_lights.ITxEnvelope=} [properties] Properties to set
+         */
+        function TxEnvelope(properties) {
+            if (properties)
+                for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                        this[keys[i]] = properties[keys[i]];
+        }
+
+        /**
+         * TxEnvelope monotonicStampNs.
+         * @member {Long} monotonicStampNs
+         * @memberof home_lights.TxEnvelope
+         * @instance
+         */
+        TxEnvelope.prototype.monotonicStampNs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+        /**
+         * TxEnvelope localStampNs.
+         * @member {Long} localStampNs
+         * @memberof home_lights.TxEnvelope
+         * @instance
+         */
+        TxEnvelope.prototype.localStampNs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+        /**
+         * TxEnvelope appStartId.
+         * @member {Long} appStartId
+         * @memberof home_lights.TxEnvelope
+         * @instance
+         */
+        TxEnvelope.prototype.appStartId = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+        /**
+         * TxEnvelope commandId.
+         * @member {Uint8Array} commandId
+         * @memberof home_lights.TxEnvelope
+         * @instance
+         */
+        TxEnvelope.prototype.commandId = $util.newBuffer([]);
+
+        /**
+         * TxEnvelope command.
+         * @member {home_lights.ICommand|null|undefined} command
+         * @memberof home_lights.TxEnvelope
+         * @instance
+         */
+        TxEnvelope.prototype.command = null;
+
+        /**
+         * Creates a new TxEnvelope instance using the specified properties.
+         * @function create
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {home_lights.ITxEnvelope=} [properties] Properties to set
+         * @returns {home_lights.TxEnvelope} TxEnvelope instance
+         */
+        TxEnvelope.create = function create(properties) {
+            return new TxEnvelope(properties);
+        };
+
+        /**
+         * Encodes the specified TxEnvelope message. Does not implicitly {@link home_lights.TxEnvelope.verify|verify} messages.
+         * @function encode
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {home_lights.ITxEnvelope} message TxEnvelope message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        TxEnvelope.encode = function encode(message, writer) {
+            if (!writer)
+                writer = $Writer.create();
+            if (message.monotonicStampNs != null && Object.hasOwnProperty.call(message, "monotonicStampNs"))
+                writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.monotonicStampNs);
+            if (message.localStampNs != null && Object.hasOwnProperty.call(message, "localStampNs"))
+                writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.localStampNs);
+            if (message.appStartId != null && Object.hasOwnProperty.call(message, "appStartId"))
+                writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.appStartId);
+            if (message.commandId != null && Object.hasOwnProperty.call(message, "commandId"))
+                writer.uint32(/* id 4, wireType 2 =*/34).bytes(message.commandId);
+            if (message.command != null && Object.hasOwnProperty.call(message, "command"))
+                $root.home_lights.Command.encode(message.command, writer.uint32(/* id 10, wireType 2 =*/82).fork()).ldelim();
+            return writer;
+        };
+
+        /**
+         * Encodes the specified TxEnvelope message, length delimited. Does not implicitly {@link home_lights.TxEnvelope.verify|verify} messages.
+         * @function encodeDelimited
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {home_lights.ITxEnvelope} message TxEnvelope message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        TxEnvelope.encodeDelimited = function encodeDelimited(message, writer) {
+            return this.encode(message, writer).ldelim();
+        };
+
+        /**
+         * Decodes a TxEnvelope message from the specified reader or buffer.
+         * @function decode
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @param {number} [length] Message length if known beforehand
+         * @returns {home_lights.TxEnvelope} TxEnvelope
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        TxEnvelope.decode = function decode(reader, length, error, long) {
+            if (!(reader instanceof $Reader))
+                reader = $Reader.create(reader);
+            if (long === undefined)
+                long = 0;
+            if (long > $Reader.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.TxEnvelope();
+            while (reader.pos < end) {
+                let tag = reader.uint32();
+                if (tag === error)
+                    break;
+                switch (tag >>> 3) {
+                case 1: {
+                        message.monotonicStampNs = reader.uint64();
+                        break;
+                    }
+                case 2: {
+                        message.localStampNs = reader.uint64();
+                        break;
+                    }
+                case 3: {
+                        message.appStartId = reader.uint64();
+                        break;
+                    }
+                case 4: {
+                        message.commandId = reader.bytes();
+                        break;
+                    }
+                case 10: {
+                        message.command = $root.home_lights.Command.decode(reader, reader.uint32(), undefined, long + 1);
+                        break;
+                    }
+                default:
+                    reader.skipType(tag & 7, long);
+                    break;
+                }
+            }
+            return message;
+        };
+
+        /**
+         * Decodes a TxEnvelope message from the specified reader or buffer, length delimited.
+         * @function decodeDelimited
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @returns {home_lights.TxEnvelope} TxEnvelope
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        TxEnvelope.decodeDelimited = function decodeDelimited(reader) {
+            if (!(reader instanceof $Reader))
+                reader = new $Reader(reader);
+            return this.decode(reader, reader.uint32());
+        };
+
+        /**
+         * Verifies a TxEnvelope message.
+         * @function verify
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {Object.<string,*>} message Plain object to verify
+         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+         */
+        TxEnvelope.verify = function verify(message, long) {
+            if (typeof message !== "object" || message === null)
+                return "object expected";
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                return "maximum nesting depth exceeded";
+            if (message.monotonicStampNs != null && message.hasOwnProperty("monotonicStampNs"))
+                if (!$util.isInteger(message.monotonicStampNs) && !(message.monotonicStampNs && $util.isInteger(message.monotonicStampNs.low) && $util.isInteger(message.monotonicStampNs.high)))
+                    return "monotonicStampNs: integer|Long expected";
+            if (message.localStampNs != null && message.hasOwnProperty("localStampNs"))
+                if (!$util.isInteger(message.localStampNs) && !(message.localStampNs && $util.isInteger(message.localStampNs.low) && $util.isInteger(message.localStampNs.high)))
+                    return "localStampNs: integer|Long expected";
+            if (message.appStartId != null && message.hasOwnProperty("appStartId"))
+                if (!$util.isInteger(message.appStartId) && !(message.appStartId && $util.isInteger(message.appStartId.low) && $util.isInteger(message.appStartId.high)))
+                    return "appStartId: integer|Long expected";
+            if (message.commandId != null && message.hasOwnProperty("commandId"))
+                if (!(message.commandId && typeof message.commandId.length === "number" || $util.isString(message.commandId)))
+                    return "commandId: buffer expected";
+            if (message.command != null && message.hasOwnProperty("command")) {
+                let error = $root.home_lights.Command.verify(message.command, long + 1);
+                if (error)
+                    return "command." + error;
+            }
+            return null;
+        };
+
+        /**
+         * Creates a TxEnvelope message from a plain object. Also converts values to their respective internal types.
+         * @function fromObject
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {Object.<string,*>} object Plain object
+         * @returns {home_lights.TxEnvelope} TxEnvelope
+         */
+        TxEnvelope.fromObject = function fromObject(object, long) {
+            if (object instanceof $root.home_lights.TxEnvelope)
+                return object;
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let message = new $root.home_lights.TxEnvelope();
+            if (object.monotonicStampNs != null)
+                if ($util.Long)
+                    (message.monotonicStampNs = $util.Long.fromValue(object.monotonicStampNs)).unsigned = true;
+                else if (typeof object.monotonicStampNs === "string")
+                    message.monotonicStampNs = parseInt(object.monotonicStampNs, 10);
+                else if (typeof object.monotonicStampNs === "number")
+                    message.monotonicStampNs = object.monotonicStampNs;
+                else if (typeof object.monotonicStampNs === "object")
+                    message.monotonicStampNs = new $util.LongBits(object.monotonicStampNs.low >>> 0, object.monotonicStampNs.high >>> 0).toNumber(true);
+            if (object.localStampNs != null)
+                if ($util.Long)
+                    (message.localStampNs = $util.Long.fromValue(object.localStampNs)).unsigned = true;
+                else if (typeof object.localStampNs === "string")
+                    message.localStampNs = parseInt(object.localStampNs, 10);
+                else if (typeof object.localStampNs === "number")
+                    message.localStampNs = object.localStampNs;
+                else if (typeof object.localStampNs === "object")
+                    message.localStampNs = new $util.LongBits(object.localStampNs.low >>> 0, object.localStampNs.high >>> 0).toNumber(true);
+            if (object.appStartId != null)
+                if ($util.Long)
+                    (message.appStartId = $util.Long.fromValue(object.appStartId)).unsigned = true;
+                else if (typeof object.appStartId === "string")
+                    message.appStartId = parseInt(object.appStartId, 10);
+                else if (typeof object.appStartId === "number")
+                    message.appStartId = object.appStartId;
+                else if (typeof object.appStartId === "object")
+                    message.appStartId = new $util.LongBits(object.appStartId.low >>> 0, object.appStartId.high >>> 0).toNumber(true);
+            if (object.commandId != null)
+                if (typeof object.commandId === "string")
+                    $util.base64.decode(object.commandId, message.commandId = $util.newBuffer($util.base64.length(object.commandId)), 0);
+                else if (object.commandId.length >= 0)
+                    message.commandId = object.commandId;
+            if (object.command != null) {
+                if (typeof object.command !== "object")
+                    throw TypeError(".home_lights.TxEnvelope.command: object expected");
+                message.command = $root.home_lights.Command.fromObject(object.command, long + 1);
+            }
+            return message;
+        };
+
+        /**
+         * Creates a plain object from a TxEnvelope message. Also converts values to other types if specified.
+         * @function toObject
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {home_lights.TxEnvelope} message TxEnvelope
+         * @param {$protobuf.IConversionOptions} [options] Conversion options
+         * @returns {Object.<string,*>} Plain object
+         */
+        TxEnvelope.toObject = function toObject(message, options) {
+            if (!options)
+                options = {};
+            let object = {};
+            if (options.defaults) {
+                if ($util.Long) {
+                    let long = new $util.Long(0, 0, true);
+                    object.monotonicStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                } else
+                    object.monotonicStampNs = options.longs === String ? "0" : 0;
+                if ($util.Long) {
+                    let long = new $util.Long(0, 0, true);
+                    object.localStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                } else
+                    object.localStampNs = options.longs === String ? "0" : 0;
+                if ($util.Long) {
+                    let long = new $util.Long(0, 0, true);
+                    object.appStartId = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                } else
+                    object.appStartId = options.longs === String ? "0" : 0;
+                if (options.bytes === String)
+                    object.commandId = "";
+                else {
+                    object.commandId = [];
+                    if (options.bytes !== Array)
+                        object.commandId = $util.newBuffer(object.commandId);
+                }
+                object.command = null;
+            }
+            if (message.monotonicStampNs != null && message.hasOwnProperty("monotonicStampNs"))
+                if (typeof message.monotonicStampNs === "number")
+                    object.monotonicStampNs = options.longs === String ? String(message.monotonicStampNs) : message.monotonicStampNs;
+                else
+                    object.monotonicStampNs = options.longs === String ? $util.Long.prototype.toString.call(message.monotonicStampNs) : options.longs === Number ? new $util.LongBits(message.monotonicStampNs.low >>> 0, message.monotonicStampNs.high >>> 0).toNumber(true) : message.monotonicStampNs;
+            if (message.localStampNs != null && message.hasOwnProperty("localStampNs"))
+                if (typeof message.localStampNs === "number")
+                    object.localStampNs = options.longs === String ? String(message.localStampNs) : message.localStampNs;
+                else
+                    object.localStampNs = options.longs === String ? $util.Long.prototype.toString.call(message.localStampNs) : options.longs === Number ? new $util.LongBits(message.localStampNs.low >>> 0, message.localStampNs.high >>> 0).toNumber(true) : message.localStampNs;
+            if (message.appStartId != null && message.hasOwnProperty("appStartId"))
+                if (typeof message.appStartId === "number")
+                    object.appStartId = options.longs === String ? String(message.appStartId) : message.appStartId;
+                else
+                    object.appStartId = options.longs === String ? $util.Long.prototype.toString.call(message.appStartId) : options.longs === Number ? new $util.LongBits(message.appStartId.low >>> 0, message.appStartId.high >>> 0).toNumber(true) : message.appStartId;
+            if (message.commandId != null && message.hasOwnProperty("commandId"))
+                object.commandId = options.bytes === String ? $util.base64.encode(message.commandId, 0, message.commandId.length) : options.bytes === Array ? Array.prototype.slice.call(message.commandId) : message.commandId;
+            if (message.command != null && message.hasOwnProperty("command"))
+                object.command = $root.home_lights.Command.toObject(message.command, options);
+            return object;
+        };
+
+        /**
+         * Converts this TxEnvelope to JSON.
+         * @function toJSON
+         * @memberof home_lights.TxEnvelope
+         * @instance
+         * @returns {Object.<string,*>} JSON object
+         */
+        TxEnvelope.prototype.toJSON = function toJSON() {
+            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+        };
+
+        /**
+         * Gets the default type url for TxEnvelope
+         * @function getTypeUrl
+         * @memberof home_lights.TxEnvelope
+         * @static
+         * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns {string} The default type url
+         */
+        TxEnvelope.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
+            if (typeUrlPrefix === undefined) {
+                typeUrlPrefix = "type.googleapis.com";
+            }
+            return typeUrlPrefix + "/home_lights.TxEnvelope";
+        };
+
+        return TxEnvelope;
+    })();
+
+    home_lights.RxEnvelope = (function() {
+
+        /**
+         * Properties of a RxEnvelope.
+         * @memberof home_lights
+         * @interface IRxEnvelope
+         * @property {Long|null} [monotonicStampNs] RxEnvelope monotonicStampNs
+         * @property {Long|null} [localStampNs] RxEnvelope localStampNs
+         * @property {Long|null} [appStartId] RxEnvelope appStartId
+         * @property {home_lights.HomeLightsSignalType|null} [signalType] RxEnvelope signalType
+         * @property {string|null} [serviceUrl] RxEnvelope serviceUrl
+         * @property {boolean|null} [serviceOnline] RxEnvelope serviceOnline
+         * @property {Array.<home_lights.ILamp>|null} [lamps] RxEnvelope lamps
+         * @property {Array.<home_lights.IPreset>|null} [presets] RxEnvelope presets
+         * @property {home_lights.ITxEnvelope|null} [command] RxEnvelope command
+         * @property {string|null} [error] RxEnvelope error
+         */
+
+        /**
+         * Constructs a new RxEnvelope.
+         * @memberof home_lights
+         * @classdesc Represents a RxEnvelope.
+         * @implements IRxEnvelope
+         * @constructor
+         * @param {home_lights.IRxEnvelope=} [properties] Properties to set
+         */
+        function RxEnvelope(properties) {
+            this.lamps = [];
+            this.presets = [];
+            if (properties)
+                for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                        this[keys[i]] = properties[keys[i]];
+        }
+
+        /**
+         * RxEnvelope monotonicStampNs.
+         * @member {Long} monotonicStampNs
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.monotonicStampNs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+        /**
+         * RxEnvelope localStampNs.
+         * @member {Long} localStampNs
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.localStampNs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+        /**
+         * RxEnvelope appStartId.
+         * @member {Long} appStartId
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.appStartId = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+        /**
+         * RxEnvelope signalType.
+         * @member {home_lights.HomeLightsSignalType} signalType
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.signalType = 0;
+
+        /**
+         * RxEnvelope serviceUrl.
+         * @member {string} serviceUrl
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.serviceUrl = "";
+
+        /**
+         * RxEnvelope serviceOnline.
+         * @member {boolean} serviceOnline
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.serviceOnline = false;
+
+        /**
+         * RxEnvelope lamps.
+         * @member {Array.<home_lights.ILamp>} lamps
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.lamps = $util.emptyArray;
+
+        /**
+         * RxEnvelope presets.
+         * @member {Array.<home_lights.IPreset>} presets
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.presets = $util.emptyArray;
+
+        /**
+         * RxEnvelope command.
+         * @member {home_lights.ITxEnvelope|null|undefined} command
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.command = null;
+
+        /**
+         * RxEnvelope error.
+         * @member {string} error
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         */
+        RxEnvelope.prototype.error = "";
+
+        /**
+         * Creates a new RxEnvelope instance using the specified properties.
+         * @function create
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {home_lights.IRxEnvelope=} [properties] Properties to set
+         * @returns {home_lights.RxEnvelope} RxEnvelope instance
+         */
+        RxEnvelope.create = function create(properties) {
+            return new RxEnvelope(properties);
+        };
+
+        /**
+         * Encodes the specified RxEnvelope message. Does not implicitly {@link home_lights.RxEnvelope.verify|verify} messages.
+         * @function encode
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {home_lights.IRxEnvelope} message RxEnvelope message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        RxEnvelope.encode = function encode(message, writer) {
+            if (!writer)
+                writer = $Writer.create();
+            if (message.monotonicStampNs != null && Object.hasOwnProperty.call(message, "monotonicStampNs"))
+                writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.monotonicStampNs);
+            if (message.localStampNs != null && Object.hasOwnProperty.call(message, "localStampNs"))
+                writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.localStampNs);
+            if (message.appStartId != null && Object.hasOwnProperty.call(message, "appStartId"))
+                writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.appStartId);
+            if (message.signalType != null && Object.hasOwnProperty.call(message, "signalType"))
+                writer.uint32(/* id 10, wireType 0 =*/80).int32(message.signalType);
+            if (message.serviceUrl != null && Object.hasOwnProperty.call(message, "serviceUrl"))
+                writer.uint32(/* id 11, wireType 2 =*/90).string(message.serviceUrl);
+            if (message.serviceOnline != null && Object.hasOwnProperty.call(message, "serviceOnline"))
+                writer.uint32(/* id 12, wireType 0 =*/96).bool(message.serviceOnline);
+            if (message.lamps != null && message.lamps.length)
+                for (let i = 0; i < message.lamps.length; ++i)
+                    $root.home_lights.Lamp.encode(message.lamps[i], writer.uint32(/* id 13, wireType 2 =*/106).fork()).ldelim();
+            if (message.presets != null && message.presets.length)
+                for (let i = 0; i < message.presets.length; ++i)
+                    $root.home_lights.Preset.encode(message.presets[i], writer.uint32(/* id 14, wireType 2 =*/114).fork()).ldelim();
+            if (message.command != null && Object.hasOwnProperty.call(message, "command"))
+                $root.home_lights.TxEnvelope.encode(message.command, writer.uint32(/* id 20, wireType 2 =*/162).fork()).ldelim();
+            if (message.error != null && Object.hasOwnProperty.call(message, "error"))
+                writer.uint32(/* id 50, wireType 2 =*/402).string(message.error);
+            return writer;
+        };
+
+        /**
+         * Encodes the specified RxEnvelope message, length delimited. Does not implicitly {@link home_lights.RxEnvelope.verify|verify} messages.
+         * @function encodeDelimited
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {home_lights.IRxEnvelope} message RxEnvelope message or plain object to encode
+         * @param {$protobuf.Writer} [writer] Writer to encode to
+         * @returns {$protobuf.Writer} Writer
+         */
+        RxEnvelope.encodeDelimited = function encodeDelimited(message, writer) {
+            return this.encode(message, writer).ldelim();
+        };
+
+        /**
+         * Decodes a RxEnvelope message from the specified reader or buffer.
+         * @function decode
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @param {number} [length] Message length if known beforehand
+         * @returns {home_lights.RxEnvelope} RxEnvelope
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        RxEnvelope.decode = function decode(reader, length, error, long) {
+            if (!(reader instanceof $Reader))
+                reader = $Reader.create(reader);
+            if (long === undefined)
+                long = 0;
+            if (long > $Reader.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.RxEnvelope();
+            while (reader.pos < end) {
+                let tag = reader.uint32();
+                if (tag === error)
+                    break;
+                switch (tag >>> 3) {
+                case 1: {
+                        message.monotonicStampNs = reader.uint64();
+                        break;
+                    }
+                case 2: {
+                        message.localStampNs = reader.uint64();
+                        break;
+                    }
+                case 3: {
+                        message.appStartId = reader.uint64();
+                        break;
+                    }
+                case 10: {
+                        message.signalType = reader.int32();
+                        break;
+                    }
+                case 11: {
+                        message.serviceUrl = reader.string();
+                        break;
+                    }
+                case 12: {
+                        message.serviceOnline = reader.bool();
+                        break;
+                    }
+                case 13: {
+                        if (!(message.lamps && message.lamps.length))
+                            message.lamps = [];
+                        message.lamps.push($root.home_lights.Lamp.decode(reader, reader.uint32(), undefined, long + 1));
+                        break;
+                    }
+                case 14: {
+                        if (!(message.presets && message.presets.length))
+                            message.presets = [];
+                        message.presets.push($root.home_lights.Preset.decode(reader, reader.uint32(), undefined, long + 1));
+                        break;
+                    }
+                case 20: {
+                        message.command = $root.home_lights.TxEnvelope.decode(reader, reader.uint32(), undefined, long + 1);
+                        break;
+                    }
+                case 50: {
+                        message.error = reader.string();
+                        break;
+                    }
+                default:
+                    reader.skipType(tag & 7, long);
+                    break;
+                }
+            }
+            return message;
+        };
+
+        /**
+         * Decodes a RxEnvelope message from the specified reader or buffer, length delimited.
+         * @function decodeDelimited
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+         * @returns {home_lights.RxEnvelope} RxEnvelope
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        RxEnvelope.decodeDelimited = function decodeDelimited(reader) {
+            if (!(reader instanceof $Reader))
+                reader = new $Reader(reader);
+            return this.decode(reader, reader.uint32());
+        };
+
+        /**
+         * Verifies a RxEnvelope message.
+         * @function verify
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {Object.<string,*>} message Plain object to verify
+         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+         */
+        RxEnvelope.verify = function verify(message, long) {
+            if (typeof message !== "object" || message === null)
+                return "object expected";
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                return "maximum nesting depth exceeded";
+            if (message.monotonicStampNs != null && message.hasOwnProperty("monotonicStampNs"))
+                if (!$util.isInteger(message.monotonicStampNs) && !(message.monotonicStampNs && $util.isInteger(message.monotonicStampNs.low) && $util.isInteger(message.monotonicStampNs.high)))
+                    return "monotonicStampNs: integer|Long expected";
+            if (message.localStampNs != null && message.hasOwnProperty("localStampNs"))
+                if (!$util.isInteger(message.localStampNs) && !(message.localStampNs && $util.isInteger(message.localStampNs.low) && $util.isInteger(message.localStampNs.high)))
+                    return "localStampNs: integer|Long expected";
+            if (message.appStartId != null && message.hasOwnProperty("appStartId"))
+                if (!$util.isInteger(message.appStartId) && !(message.appStartId && $util.isInteger(message.appStartId.low) && $util.isInteger(message.appStartId.high)))
+                    return "appStartId: integer|Long expected";
+            if (message.signalType != null && message.hasOwnProperty("signalType"))
+                switch (message.signalType) {
+                default:
+                    return "signalType: enum value expected";
+                case 0:
+                case 1:
+                case 2:
+                case 3:
+                case 4:
+                case 5:
+                case 6:
+                    break;
+                }
+            if (message.serviceUrl != null && message.hasOwnProperty("serviceUrl"))
+                if (!$util.isString(message.serviceUrl))
+                    return "serviceUrl: string expected";
+            if (message.serviceOnline != null && message.hasOwnProperty("serviceOnline"))
+                if (typeof message.serviceOnline !== "boolean")
+                    return "serviceOnline: boolean expected";
+            if (message.lamps != null && message.hasOwnProperty("lamps")) {
+                if (!Array.isArray(message.lamps))
+                    return "lamps: array expected";
+                for (let i = 0; i < message.lamps.length; ++i) {
+                    let error = $root.home_lights.Lamp.verify(message.lamps[i], long + 1);
+                    if (error)
+                        return "lamps." + error;
+                }
+            }
+            if (message.presets != null && message.hasOwnProperty("presets")) {
+                if (!Array.isArray(message.presets))
+                    return "presets: array expected";
+                for (let i = 0; i < message.presets.length; ++i) {
+                    let error = $root.home_lights.Preset.verify(message.presets[i], long + 1);
+                    if (error)
+                        return "presets." + error;
+                }
+            }
+            if (message.command != null && message.hasOwnProperty("command")) {
+                let error = $root.home_lights.TxEnvelope.verify(message.command, long + 1);
+                if (error)
+                    return "command." + error;
+            }
+            if (message.error != null && message.hasOwnProperty("error"))
+                if (!$util.isString(message.error))
+                    return "error: string expected";
+            return null;
+        };
+
+        /**
+         * Creates a RxEnvelope message from a plain object. Also converts values to their respective internal types.
+         * @function fromObject
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {Object.<string,*>} object Plain object
+         * @returns {home_lights.RxEnvelope} RxEnvelope
+         */
+        RxEnvelope.fromObject = function fromObject(object, long) {
+            if (object instanceof $root.home_lights.RxEnvelope)
+                return object;
+            if (long === undefined)
+                long = 0;
+            if (long > $util.recursionLimit)
+                throw Error("maximum nesting depth exceeded");
+            let message = new $root.home_lights.RxEnvelope();
+            if (object.monotonicStampNs != null)
+                if ($util.Long)
+                    (message.monotonicStampNs = $util.Long.fromValue(object.monotonicStampNs)).unsigned = true;
+                else if (typeof object.monotonicStampNs === "string")
+                    message.monotonicStampNs = parseInt(object.monotonicStampNs, 10);
+                else if (typeof object.monotonicStampNs === "number")
+                    message.monotonicStampNs = object.monotonicStampNs;
+                else if (typeof object.monotonicStampNs === "object")
+                    message.monotonicStampNs = new $util.LongBits(object.monotonicStampNs.low >>> 0, object.monotonicStampNs.high >>> 0).toNumber(true);
+            if (object.localStampNs != null)
+                if ($util.Long)
+                    (message.localStampNs = $util.Long.fromValue(object.localStampNs)).unsigned = true;
+                else if (typeof object.localStampNs === "string")
+                    message.localStampNs = parseInt(object.localStampNs, 10);
+                else if (typeof object.localStampNs === "number")
+                    message.localStampNs = object.localStampNs;
+                else if (typeof object.localStampNs === "object")
+                    message.localStampNs = new $util.LongBits(object.localStampNs.low >>> 0, object.localStampNs.high >>> 0).toNumber(true);
+            if (object.appStartId != null)
+                if ($util.Long)
+                    (message.appStartId = $util.Long.fromValue(object.appStartId)).unsigned = true;
+                else if (typeof object.appStartId === "string")
+                    message.appStartId = parseInt(object.appStartId, 10);
+                else if (typeof object.appStartId === "number")
+                    message.appStartId = object.appStartId;
+                else if (typeof object.appStartId === "object")
+                    message.appStartId = new $util.LongBits(object.appStartId.low >>> 0, object.appStartId.high >>> 0).toNumber(true);
+            switch (object.signalType) {
+            default:
+                if (typeof object.signalType === "number") {
+                    message.signalType = object.signalType;
+                    break;
+                }
+                break;
+            case "HOME_LIGHTS_SIGNAL_TYPE_UNSPECIFIED":
+            case 0:
+                message.signalType = 0;
+                break;
+            case "HOME_LIGHTS_STATE":
+            case 1:
+                message.signalType = 1;
+                break;
+            case "HOME_LIGHTS_COMMAND":
+            case 2:
+                message.signalType = 2;
+                break;
+            case "HOME_LIGHTS_COMMAND_SUCCESS":
+            case 3:
+                message.signalType = 3;
+                break;
+            case "HOME_LIGHTS_COMMAND_REJECTED":
+            case 4:
+                message.signalType = 4;
+                break;
+            case "HOME_LIGHTS_COMMAND_FAILED":
+            case 5:
+                message.signalType = 5;
+                break;
+            case "HOME_LIGHTS_SERVICE_ERROR":
+            case 6:
+                message.signalType = 6;
+                break;
+            }
+            if (object.serviceUrl != null)
+                message.serviceUrl = String(object.serviceUrl);
+            if (object.serviceOnline != null)
+                message.serviceOnline = Boolean(object.serviceOnline);
+            if (object.lamps) {
+                if (!Array.isArray(object.lamps))
+                    throw TypeError(".home_lights.RxEnvelope.lamps: array expected");
+                message.lamps = [];
+                for (let i = 0; i < object.lamps.length; ++i) {
+                    if (typeof object.lamps[i] !== "object")
+                        throw TypeError(".home_lights.RxEnvelope.lamps: object expected");
+                    message.lamps[i] = $root.home_lights.Lamp.fromObject(object.lamps[i], long + 1);
+                }
+            }
+            if (object.presets) {
+                if (!Array.isArray(object.presets))
+                    throw TypeError(".home_lights.RxEnvelope.presets: array expected");
+                message.presets = [];
+                for (let i = 0; i < object.presets.length; ++i) {
+                    if (typeof object.presets[i] !== "object")
+                        throw TypeError(".home_lights.RxEnvelope.presets: object expected");
+                    message.presets[i] = $root.home_lights.Preset.fromObject(object.presets[i], long + 1);
+                }
+            }
+            if (object.command != null) {
+                if (typeof object.command !== "object")
+                    throw TypeError(".home_lights.RxEnvelope.command: object expected");
+                message.command = $root.home_lights.TxEnvelope.fromObject(object.command, long + 1);
+            }
+            if (object.error != null)
+                message.error = String(object.error);
+            return message;
+        };
+
+        /**
+         * Creates a plain object from a RxEnvelope message. Also converts values to other types if specified.
+         * @function toObject
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {home_lights.RxEnvelope} message RxEnvelope
+         * @param {$protobuf.IConversionOptions} [options] Conversion options
+         * @returns {Object.<string,*>} Plain object
+         */
+        RxEnvelope.toObject = function toObject(message, options) {
+            if (!options)
+                options = {};
+            let object = {};
+            if (options.arrays || options.defaults) {
+                object.lamps = [];
+                object.presets = [];
+            }
+            if (options.defaults) {
+                if ($util.Long) {
+                    let long = new $util.Long(0, 0, true);
+                    object.monotonicStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                } else
+                    object.monotonicStampNs = options.longs === String ? "0" : 0;
+                if ($util.Long) {
+                    let long = new $util.Long(0, 0, true);
+                    object.localStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                } else
+                    object.localStampNs = options.longs === String ? "0" : 0;
+                if ($util.Long) {
+                    let long = new $util.Long(0, 0, true);
+                    object.appStartId = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                } else
+                    object.appStartId = options.longs === String ? "0" : 0;
+                object.signalType = options.enums === String ? "HOME_LIGHTS_SIGNAL_TYPE_UNSPECIFIED" : 0;
+                object.serviceUrl = "";
+                object.serviceOnline = false;
+                object.command = null;
+                object.error = "";
+            }
+            if (message.monotonicStampNs != null && message.hasOwnProperty("monotonicStampNs"))
+                if (typeof message.monotonicStampNs === "number")
+                    object.monotonicStampNs = options.longs === String ? String(message.monotonicStampNs) : message.monotonicStampNs;
+                else
+                    object.monotonicStampNs = options.longs === String ? $util.Long.prototype.toString.call(message.monotonicStampNs) : options.longs === Number ? new $util.LongBits(message.monotonicStampNs.low >>> 0, message.monotonicStampNs.high >>> 0).toNumber(true) : message.monotonicStampNs;
+            if (message.localStampNs != null && message.hasOwnProperty("localStampNs"))
+                if (typeof message.localStampNs === "number")
+                    object.localStampNs = options.longs === String ? String(message.localStampNs) : message.localStampNs;
+                else
+                    object.localStampNs = options.longs === String ? $util.Long.prototype.toString.call(message.localStampNs) : options.longs === Number ? new $util.LongBits(message.localStampNs.low >>> 0, message.localStampNs.high >>> 0).toNumber(true) : message.localStampNs;
+            if (message.appStartId != null && message.hasOwnProperty("appStartId"))
+                if (typeof message.appStartId === "number")
+                    object.appStartId = options.longs === String ? String(message.appStartId) : message.appStartId;
+                else
+                    object.appStartId = options.longs === String ? $util.Long.prototype.toString.call(message.appStartId) : options.longs === Number ? new $util.LongBits(message.appStartId.low >>> 0, message.appStartId.high >>> 0).toNumber(true) : message.appStartId;
+            if (message.signalType != null && message.hasOwnProperty("signalType"))
+                object.signalType = options.enums === String ? $root.home_lights.HomeLightsSignalType[message.signalType] === undefined ? message.signalType : $root.home_lights.HomeLightsSignalType[message.signalType] : message.signalType;
+            if (message.serviceUrl != null && message.hasOwnProperty("serviceUrl"))
+                object.serviceUrl = message.serviceUrl;
+            if (message.serviceOnline != null && message.hasOwnProperty("serviceOnline"))
+                object.serviceOnline = message.serviceOnline;
+            if (message.lamps && message.lamps.length) {
+                object.lamps = [];
+                for (let j = 0; j < message.lamps.length; ++j)
+                    object.lamps[j] = $root.home_lights.Lamp.toObject(message.lamps[j], options);
+            }
+            if (message.presets && message.presets.length) {
+                object.presets = [];
+                for (let j = 0; j < message.presets.length; ++j)
+                    object.presets[j] = $root.home_lights.Preset.toObject(message.presets[j], options);
+            }
+            if (message.command != null && message.hasOwnProperty("command"))
+                object.command = $root.home_lights.TxEnvelope.toObject(message.command, options);
+            if (message.error != null && message.hasOwnProperty("error"))
+                object.error = message.error;
+            return object;
+        };
+
+        /**
+         * Converts this RxEnvelope to JSON.
+         * @function toJSON
+         * @memberof home_lights.RxEnvelope
+         * @instance
+         * @returns {Object.<string,*>} JSON object
+         */
+        RxEnvelope.prototype.toJSON = function toJSON() {
+            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+        };
+
+        /**
+         * Gets the default type url for RxEnvelope
+         * @function getTypeUrl
+         * @memberof home_lights.RxEnvelope
+         * @static
+         * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns {string} The default type url
+         */
+        RxEnvelope.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
+            if (typeUrlPrefix === undefined) {
+                typeUrlPrefix = "type.googleapis.com";
+            }
+            return typeUrlPrefix + "/home_lights.RxEnvelope";
+        };
+
+        return RxEnvelope;
+    })();
+
+    return home_lights;
 })();
 
 export const wifi_lamp = $root.wifi_lamp = (() => {

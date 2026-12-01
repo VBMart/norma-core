@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package home_lights;
+
+// Every RxEnvelope carries the whole known state (all lamps and presets), so the
+// latest entry alone is enough to draw the lamps at any point in a recording.
+enum HomeLightsSignalType {
+    HOME_LIGHTS_SIGNAL_TYPE_UNSPECIFIED = 0;
+    HOME_LIGHTS_STATE                   = 1; // poll result that differs from the previous one
+    HOME_LIGHTS_COMMAND                 = 2; // command received from the commands queue
+    HOME_LIGHTS_COMMAND_SUCCESS         = 3;
+    HOME_LIGHTS_COMMAND_REJECTED        = 4; // invalid command, nothing sent to the service
+    HOME_LIGHTS_COMMAND_FAILED          = 5; // the service refused or could not be reached
+    HOME_LIGHTS_SERVICE_ERROR           = 6; // a poll failed; lamps keep their last known state
+}
+
+message Lamp {
+    string id    = 1;
+    string name  = 2;
+    string room  = 3;
+    string model = 4;
+
+    // Colour temperature range the lamp supports, Kelvin.
+    uint32 ct_min = 5;
+    uint32 ct_max = 6;
+
+    bool   online     = 10;
+    bool   power      = 11;
+    uint32 brightness = 12; // percent, 1-100
+    uint32 ct         = 13; // Kelvin
+    string error      = 14; // the service's error for this lamp, empty when fine
+}
+
+message Preset {
+    string id         = 1;
+    string name       = 2;
+    uint32 brightness = 3;
+    uint32 ct         = 4;
+}
+
+enum PowerChange {
+    POWER_CHANGE_KEEP   = 0;
+    POWER_CHANGE_ON     = 1;
+    POWER_CHANGE_OFF    = 2;
+    POWER_CHANGE_TOGGLE = 3;
+}
+
+message SetLamp {
+    PowerChange power = 1;
+    uint32 brightness = 2; // percent 1-100, 0 = keep
+    uint32 ct         = 3; // Kelvin, 0 = keep; the service clamps it to the lamp's range
+}
+
+message ApplyPreset {
+    string preset_id = 1;
+}
+
+message Command {
+    string lamp_id = 1;
+
+    SetLamp     set    = 10;
+    ApplyPreset preset = 11;
+}
+
+message TxEnvelope {
+    uint64 monotonic_stamp_ns = 1;
+    uint64 local_stamp_ns     = 2;
+    uint64 app_start_id       = 3;
+
+    bytes command_id = 4;
+
+    Command command = 10;
+}
+
+message RxEnvelope {
+    uint64 monotonic_stamp_ns = 1;
+    uint64 local_stamp_ns     = 2;
+    uint64 app_start_id       = 3;
+
+    HomeLightsSignalType signal_type = 10;
+
+    string service_url    = 11;
+    bool   service_online = 12;
+    repeated Lamp   lamps   = 13;
+    repeated Preset presets = 14;
+
+    TxEnvelope command = 20;
+
+    string error = 50;
+}
