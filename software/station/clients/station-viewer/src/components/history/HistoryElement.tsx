@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { airgradient_open_air_o_1pst, arduino_nicla_sense_env, arduino_nicla_sense_me, hikmicro, ina226, usbvideo, st3215, motors_mirroring, sysinfo, yahboom_dogzilla_lite, normvla, vesc_trampa, victron_smartsolar_mppt, wifi_lamp } from '@/api/proto.js';
+import { airgradient_open_air_o_1pst, arduino_nicla_sense_env, arduino_nicla_sense_me, hikmicro, ina226, usbvideo, st3215, motors_mirroring, sysinfo, yahboom_dogzilla_lite, normvla, vesc_trampa, victron_smartsolar_mppt, home_lights, wifi_lamp } from '@/api/proto.js';
 import { formatBytes, parseUsbVideoData, parseHikmicroThermalData, parseMirroringData, parseSysinfoData, parseArduinoNiclaSenseEnvData, parseArduinoNiclaSenseMeData, parseIna226Data, parseAirGradientData, parseVictronSmartSolarData, parseYahboomDogzillaLiteData, parseNormvlaData } from '@/components/history/history-utils';
 import ExpandedView from '@/components/history/ExpandedView';
 import { readArduinoNiclaSenseEnvMainValues } from '@/devices/arduino-nicla-sense-env/values';
@@ -16,12 +16,13 @@ import {
   registerLabel,
   victronDeviceLabel,
 } from '@/devices/victron-smartsolar-mppt/values';
+import { formatHomeLightsCommand, formatLampState, homeLightsSignalLabel } from '@/devices/home-lights/values';
 import { formatJointAngles, formatWifiLampCommand, formatWifiLampSummary, wifiLampSignalLabel } from '@/devices/wifi-lamp/values';
 
 export interface HistoryElementData {
   queueId: string;
   entryId: Uint8Array;
-  data: Uint8Array | usbvideo.IRxEnvelope | usbvideo.ITxEnvelope | hikmicro.IRxEnvelope | st3215.IInferenceState | st3215.ITxEnvelope | motors_mirroring.IRxEnvelope | sysinfo.IEnvelope | arduino_nicla_sense_env.IRxEnvelope | arduino_nicla_sense_me.IRxEnvelope | ina226.IRxEnvelope | airgradient_open_air_o_1pst.IRxEnvelope | victron_smartsolar_mppt.IRxEnvelope | yahboom_dogzilla_lite.IInferenceState | vesc_trampa.IInferenceState | vesc_trampa.IRxEnvelope | vesc_trampa.ITxEnvelope | wifi_lamp.IRxEnvelope | wifi_lamp.ITxEnvelope | normvla.IFrame | null;
+  data: Uint8Array | usbvideo.IRxEnvelope | usbvideo.ITxEnvelope | hikmicro.IRxEnvelope | st3215.IInferenceState | st3215.ITxEnvelope | motors_mirroring.IRxEnvelope | sysinfo.IEnvelope | arduino_nicla_sense_env.IRxEnvelope | arduino_nicla_sense_me.IRxEnvelope | ina226.IRxEnvelope | airgradient_open_air_o_1pst.IRxEnvelope | victron_smartsolar_mppt.IRxEnvelope | yahboom_dogzilla_lite.IInferenceState | vesc_trampa.IInferenceState | vesc_trampa.IRxEnvelope | vesc_trampa.ITxEnvelope | home_lights.IRxEnvelope | home_lights.ITxEnvelope | wifi_lamp.IRxEnvelope | wifi_lamp.ITxEnvelope | normvla.IFrame | null;
   rawData?: Uint8Array | null;
   error?: string;
   type?: string;
@@ -61,7 +62,7 @@ function formatSensorValue(value: number | null, unit = '', decimals = 2): strin
 }
 
 function HistoryElement({ element, index, dataQueueType, dataQueueId }: HistoryElementProps) {
-  const [isExpanded, setIsExpanded] = useState(element.type === 'usbvideo' || element.type === 'usbvideo-tx' || element.type === 'hikmicro-thermal' || element.type === 'st3215' || element.type === 'yahboom_dogzilla_lite' || element.type === 'arduino-nicla-sense-env' || element.type === 'arduino-nicla-sense-me' || element.type === 'ina226' || element.type === 'airgradient-open-air-o-1pst' || element.type === 'victron-smartsolar-mppt' || element.type === 'normvla' || element.type === 'st3215tx' || element.type === 'vesc-trampa' || element.type === 'vesc-trampa-rx' || element.type === 'vesc-trampa-tx' || element.type === 'wifi-lamp');
+  const [isExpanded, setIsExpanded] = useState(element.type === 'usbvideo' || element.type === 'usbvideo-tx' || element.type === 'hikmicro-thermal' || element.type === 'st3215' || element.type === 'yahboom_dogzilla_lite' || element.type === 'arduino-nicla-sense-env' || element.type === 'arduino-nicla-sense-me' || element.type === 'ina226' || element.type === 'airgradient-open-air-o-1pst' || element.type === 'victron-smartsolar-mppt' || element.type === 'normvla' || element.type === 'st3215tx' || element.type === 'vesc-trampa' || element.type === 'vesc-trampa-rx' || element.type === 'vesc-trampa-tx' || element.type === 'home-lights' || element.type === 'wifi-lamp');
   const displayQueueId = formatQueueIdForDisplay(element.queueId);
 
   const usbVideoData = element.type === 'usbvideo' && element.data ? parseUsbVideoData(element.data) : null;
@@ -107,6 +108,9 @@ function HistoryElement({ element, index, dataQueueType, dataQueueId }: HistoryE
   const normvlaData = element.type === 'normvla' && element.data ? parseNormvlaData(element.data as Uint8Array | normvla.IFrame) : null;
   const st3215TxData = element.type === 'st3215tx' && element.data && !(element.data instanceof Uint8Array) ? element.data as st3215.ITxEnvelope : null;
   const vescTrampaTxData = element.type === 'vesc-trampa-tx' && element.data && !(element.data instanceof Uint8Array) ? element.data as vesc_trampa.ITxEnvelope : null;
+
+  const homeLightsRx = element.type === 'home-lights' && element.data instanceof home_lights.RxEnvelope ? element.data : null;
+  const homeLightsTx = element.type === 'home-lights-tx' && element.data instanceof home_lights.TxEnvelope ? element.data : null;
 
   const wifiLampRx = element.type === 'wifi-lamp' && element.data instanceof wifi_lamp.RxEnvelope ? element.data : null;
   const wifiLampTx = element.type === 'wifi-lamp-tx' && element.data instanceof wifi_lamp.TxEnvelope ? element.data : null;
@@ -426,6 +430,26 @@ function HistoryElement({ element, index, dataQueueType, dataQueueId }: HistoryE
                   Action
                 </span>
               )}
+            </div>
+          )}
+
+          {homeLightsRx && (
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className={homeLightsRx.serviceOnline ? 'text-accent-success' : 'text-accent-critical'}>
+                {homeLightsRx.serviceOnline ? 'online' : 'offline'}
+              </span>
+              <span className="text-accent-data">{homeLightsSignalLabel(homeLightsRx.signalType)}</span>
+              {(homeLightsRx.lamps ?? []).map((lamp) => (
+                <span key={lamp.id ?? lamp.name} className="text-text-secondary">
+                  {lamp.name || lamp.id}: {formatLampState(lamp)}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {homeLightsTx && (
+            <div className="text-xs font-mono text-accent-data">
+              {formatHomeLightsCommand(homeLightsTx.command)}
             </div>
           )}
 
