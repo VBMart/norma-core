@@ -46,6 +46,8 @@ enum QueueDataType {
 
     QDT_WIFI_LAMP_TX = 60; // wifi_lamp.TxEnvelope
     QDT_WIFI_LAMP_RX = 61; // wifi_lamp.RxEnvelope
+    QDT_HOME_LIGHTS_TX = 62; // home_lights.TxEnvelope
+    QDT_HOME_LIGHTS_RX = 63; // home_lights.RxEnvelope
 }
 
 enum StationCommandType {
@@ -58,4 +60,5 @@ enum StationCommandType {
     STC_PWM_OUTPUT_COMMAND              = 6; // pwm_output.Command
     STC_USB_VIDEO_COMMAND               = 7; // usbvideo.Command
     STC_WIFI_LAMP_COMMAND               = 8; // wifi_lamp.Command
+    STC_HOME_LIGHTS_COMMAND             = 9; // home_lights.Command
 }
