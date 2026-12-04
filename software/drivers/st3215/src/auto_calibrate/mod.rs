@@ -9,12 +9,14 @@ use std::sync::atomic::Ordering;
 
 pub mod calibrator;
 mod elrobot;
+pub mod lamp;
 mod so101;
 
 /// Main auto-calibration entry point
 ///
 /// Detects robot type and applies appropriate calibration strategy
-/// Returns Some(stop_flag) for auto-calibration (SO101), None for default calibration
+/// Returns Some(stop_flag) for auto-calibration (SO101, ElRobot), None for the lamp (done
+/// in place, nothing moves) and for buses without an auto-calibration
 pub async fn calibrate(
     port: &mut tokio_serial::SerialStream,
     bus_info: &crate::st3215_proto::St3215Bus,
@@ -50,7 +52,10 @@ pub async fn calibrate(
 
     let is_elrobot_8 = found_motors.len() == 8 && found_motors.iter().all(|&id| id >= 1 && id <= 8);
 
-    if is_so101_6 {
+    if lamp::is_lamp_bus(&found_motors) {
+        lamp::calibrate(port, bus_info, meta).await?;
+        Ok(None)
+    } else if is_so101_6 {
         let comm = meta.get_communicator().clone();
 
         // Check if calibration is already in progress and signal it to stop

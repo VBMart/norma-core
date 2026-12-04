@@ -455,6 +455,16 @@ impl St3215PortMeta {
                     let position = normal_position(u16::from_le_bytes(position_bytes));
                     let position = ((position as i32 + offset as i32 + 4096) % 4096) as u16;
 
+                    // Bounds frozen without a freeze command (the lamp stores its init pose
+                    // in place) must not be overwritten by tracked points.
+                    if comm
+                        .get_bounds(&target_serial, motor_id as u32)
+                        .map(|(_, _, frozen)| frozen)
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+
                     let points = motor_points.entry(motor_id).or_default();
                     if points.insert(position) {
                         let cal_arc = calibrate::calculate_arc(points);

@@ -13,6 +13,18 @@ export interface St3215Kinematics {
   resolveJointValue?: JointValueResolver;
 }
 
+/**
+ * How the calibration page presents a robot whose auto-calibration does not
+ * sweep the joints (the lamp stores the pose it stands in as its init pose).
+ */
+export interface St3215CalibrationUi {
+  autoCalibrateLabel: string;
+  instructionsTitle: string;
+  instructions: string;
+  /** False hides Save: a manual sweep cannot produce this robot's ranges. */
+  manualSave: boolean;
+}
+
 export interface St3215Model {
   id: string;
   label: string;
@@ -23,6 +35,7 @@ export interface St3215Model {
    */
   defaultForMotorCount: boolean;
   kinematics: St3215Kinematics;
+  calibrationUi?: St3215CalibrationUi;
   loadRenderer: () => Promise<{ default: St3215RobotRendererComponent }>;
   supportsBus: (bus: st3215.InferenceState.IBusState) => boolean;
   /**
@@ -39,6 +52,7 @@ interface St3215ModelDefinition {
   motorCount: number;
   defaultForMotorCount?: boolean;
   kinematics: St3215Kinematics;
+  calibrationUi?: St3215CalibrationUi;
   loadRenderer: St3215Model['loadRenderer'];
   matchesBus?: (bus: st3215.InferenceState.IBusState) => boolean;
   detectBus?: (bus: st3215.InferenceState.IBusState) => boolean;
@@ -51,6 +65,7 @@ export function st3215Model(definition: St3215ModelDefinition): St3215Model {
     motorCount: definition.motorCount,
     defaultForMotorCount: definition.defaultForMotorCount ?? false,
     kinematics: definition.kinematics,
+    calibrationUi: definition.calibrationUi,
     loadRenderer: definition.loadRenderer,
     supportsBus: (bus) =>
       (bus.motors?.length ?? 0) === definition.motorCount

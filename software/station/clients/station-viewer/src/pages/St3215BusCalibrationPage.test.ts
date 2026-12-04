@@ -39,6 +39,7 @@ vi.mock('../st3215/BusWebGLRenderer', () => ({
 
 vi.mock('@/devices/st3215-models', () => ({
   supportsSt3215Bus: () => true,
+  resolveSt3215Model: () => null,
 }));
 
 let root: Root | null = null;
