@@ -1,3 +1,4 @@
+import { classifySoArm } from '@/devices/so-arm-detection';
 import { st3215Model } from '@/devices/st3215-model';
 import {
   SO101_DEVICE_ID,
@@ -12,6 +13,9 @@ export default st3215Model({
   id: SO101_DEVICE_ID,
   label: 'SO101',
   motorCount: SO101_MOTOR_COUNT,
+  // SO101 and SO102 leaders are both six STS3215s; SO101 stays the default
+  // until the user picks a model for the bus.
+  defaultForMotorCount: true,
   kinematics: {
     urdfPath: resolveSo101UrdfPath('follower'),
     basePos: so101BasePos,
@@ -19,4 +23,5 @@ export default st3215Model({
     jointNames: so101JointNames,
   },
   loadRenderer: () => import('./Renderer'),
+  detectBus: (bus) => classifySoArm(bus) === 'so101',
 });
