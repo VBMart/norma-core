@@ -614,7 +614,9 @@ impl World {
         let speed_reg = (speed.abs().min(32767.0) as u16) | if speed < 0.0 { 0x8000 } else { 0 };
         wr16(&mut s.reg, RamRegister::PresentSpeed.address(), speed_reg);
         let load = if s.torque_on() { (filtered_load.unwrap_or(s.duty) * 1000.0 + load_noise).round() } else { 0.0 };
-        let load_reg = (load.abs().min(1000.0) as u16) | if load < 0.0 { 0x400 } else { 0 };
+        // Like the real servo: the sign bit is set while the motor drives towards higher
+        // positions (see `present_load`).
+        let load_reg = (load.abs().min(1000.0) as u16) | if load > 0.0 { 0x400 } else { 0 };
         wr16(&mut s.reg, RamRegister::PresentLoad.address(), load_reg);
         s.reg[RamRegister::PresentVoltage.address() as usize] = voltage.round() as u8;
         s.reg[RamRegister::PresentTemperature.address() as usize] = 30;
