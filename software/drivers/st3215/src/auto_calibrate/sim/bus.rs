@@ -61,6 +61,9 @@ pub struct SimBus {
     stop: AtomicBool,
     /// Last published calibration status and error text.
     pub outcome: Mutex<Option<(CalibrationStatus, String)>>,
+    /// Reads of this motor (id) after its first one time out until this (virtual) time, see
+    /// `fail_read`; the count of its reads so far.
+    failing: Mutex<Option<(u32, f64, u32)>>,
 }
 
 impl SimBus {
@@ -101,8 +104,17 @@ impl SimBus {
             start: Instant::now(),
             stop: AtomicBool::new(false),
             outcome: Mutex::new(None),
+            failing: Mutex::new(None),
         });
         (bus, rx)
+    }
+
+    /// Reads of motor `id` time out for the first `seconds` of the run, except its first read
+    /// (so the run sees the motor once). The real driver publishes such a read with an empty
+    /// state and the error set (`errors::enqueue_error`); the motor shows it until its next
+    /// good read.
+    pub fn fail_read(&self, id: u32, seconds: f64) {
+        *self.failing.lock() = Some((id, seconds, 0));
     }
 
     pub fn shutdown(&self) {
@@ -199,7 +211,17 @@ impl SimBus {
                     world.sample_registers(i);
                     let m = &mut motors[i];
                     busy_slots = fault.2;
-                    if fault.0 {
+                    let timed_out = match self.failing.lock().as_mut() {
+                        Some((id, until, reads)) if *id == m.id && world.t < *until => {
+                            *reads += 1;
+                            *reads > 1
+                        }
+                        _ => false,
+                    };
+                    if timed_out {
+                        m.state = Bytes::new();
+                        m.monotonic_stamp_ns = stamp;
+                    } else if fault.0 {
                         // Dropped: the motor keeps its old sample and stamp.
                     } else if fault.1 {
                         late_reply = Some((i, Bytes::copy_from_slice(&world.servos[i].reg[..REG_LEN])));
@@ -207,10 +229,14 @@ impl SimBus {
                         m.state = Bytes::copy_from_slice(&world.servos[i].reg[..REG_LEN]);
                         m.monotonic_stamp_ns = stamp;
                     }
-                    m.error = (world.servos[i].status != 0).then(|| St3215Error {
-                        description: format!("servo status 0x{:02X}", world.servos[i].status),
-                        ..Default::default()
-                    });
+                    m.error = if timed_out {
+                        Some(St3215Error { description: "timeout".to_string(), ..Default::default() })
+                    } else {
+                        (world.servos[i].status != 0).then(|| St3215Error {
+                            description: format!("servo status 0x{:02X}", world.servos[i].status),
+                            ..Default::default()
+                        })
+                    };
                 }
                 state.clone()
             };

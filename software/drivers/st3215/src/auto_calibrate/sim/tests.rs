@@ -23,6 +23,7 @@ fn trial(seed: u64, profile: usize, start: Start, algo: Algo) -> Trial {
         model: SimModel::Simple,
         pessimistic_offset: false,
         stop_after_s: None,
+        failed_read: None,
     }
 }
 
@@ -105,6 +106,16 @@ fn sim_offset_register_shifts_the_displayed_position() {
 #[test]
 fn elrobot_sim_any_pose_follower_from_resting_pose() {
     assert_pass(trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose));
+}
+
+#[test]
+fn elrobot_sim_any_pose_survives_a_failed_read_at_the_start() {
+    // On a real follower (2026-12-07) the last read of motor 4 before the run had timed out,
+    // so the driver showed it with an empty state; the run read Overload Torque from that
+    // state and panicked, leaving motors 1-3 with raised protection and the status stuck.
+    let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+    t.failed_read = Some(4);
+    assert_pass(t);
 }
 
 #[test]
