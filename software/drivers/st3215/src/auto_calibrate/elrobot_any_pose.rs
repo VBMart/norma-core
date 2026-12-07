@@ -80,6 +80,7 @@
 use super::bus::CalibrationBus;
 use super::calibrator::ST3215Calibrator;
 use super::elrobot_model::{expected_spans, ArmModel, ArmVariant, BalanceTable, HUB_POSE, JOINTS, PITCH, TICKS_PER_RAD};
+use crate::presets::ELROBOT_PID;
 use crate::protocol::{EepromRegister, RamRegister};
 use crate::st3215_proto::InferenceState;
 use crate::state::ST3215BusCommunicator;
@@ -1913,8 +1914,18 @@ impl AnyPose<'_> {
 
         // Settings that would break the run. Written only when needed; FreezeCalibration
         // writes the standard values again at the end.
+        //
+        // Gains: the calibration runs with the gains the arm is used with (the ones
+        // FreezeCalibration writes). A Reset instruction leaves the factory gains P=32 D=32,
+        // with which the joints holding the arm hunt at 2-3 Hz; on the real arm the run with
+        // P=16 D=0 took half the time (218 s vs 451 s from the same pose) and shook a third
+        // as often.
         let overload = if leader { 100 } else { 80 };
+        let pid = ELROBOT_PID;
         for j in 0..JOINTS {
+            self.ensure_eeprom(j, EepromRegister::PCoef, pid.p as u16, move |v| v == pid.p as u16).await?;
+            self.ensure_eeprom(j, EepromRegister::ICoef, pid.i as u16, move |v| v == pid.i as u16).await?;
+            self.ensure_eeprom(j, EepromRegister::DCoef, pid.d as u16, move |v| v == pid.d as u16).await?;
             self.ensure_eeprom(j, EepromRegister::Mode, 0, |v| v == 0).await?;
             self.ensure_eeprom(j, EepromRegister::MinAngleLimit, 0, |v| v == 0).await?;
             self.ensure_eeprom(j, EepromRegister::MaxAngleLimit, 4095, |v| v == 4095).await?;

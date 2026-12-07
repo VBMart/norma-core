@@ -256,6 +256,8 @@ pub struct Metrics {
     pub max_stop_at: (u8, f64),
     /// (motor id, time) of the first detected fall.
     pub fell: Option<(u8, f64)>,
+    /// Largest P gain any motor ran with while its torque was on.
+    pub max_p_with_torque: u8,
 }
 
 pub struct World {
@@ -533,6 +535,8 @@ impl World {
         let s = &mut self.servos[i];
         let mut motor = 0.0;
         if s.torque_on() {
+            let p = s.reg[EepromRegister::PCoef.address() as usize];
+            self.metrics.max_p_with_torque = self.metrics.max_p_with_torque.max(p);
             let goal = rd16(&s.reg, RamRegister::GoalPosition.address()).min(4095) as f64;
             let speed_reg = rd16(&s.reg, RamRegister::GoalSpeed.address()) & 0x7FFF;
             let vmax = if speed_reg == 0 { no_load_speed * TICKS_PER_RAD } else { speed_reg as f64 };

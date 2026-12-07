@@ -256,6 +256,21 @@ fn elrobot_sim_any_pose_stop_restores_protection_settings() {
     assert!(o.raised_after_fail.is_empty(), "left raised on {:?}", o.raised_after_fail);
 }
 
+/// The motors run with the configured gains during the whole run, not with the factory
+/// gains (P=32 D=32) a reset leaves: with those the joints holding the arm hunt at 2-3 Hz.
+#[test]
+fn elrobot_sim_any_pose_runs_with_the_configured_gains() {
+    use crate::presets::ELROBOT_PID;
+    let p_reg = crate::protocol::EepromRegister::PCoef.address() as usize;
+    // A start whose motors still have the factory gains.
+    let t = (1..50)
+        .map(|seed| trial(seed, 0, Start::RestPose, Algo::AnyPose))
+        .find(|t| build_world(t).servos.iter().all(|s| s.reg[p_reg] == 32))
+        .expect("a start with factory gains");
+    let out = assert_pass(t);
+    assert_eq!(out.max_p_with_torque, ELROBOT_PID.p, "a motor held or moved with another P gain");
+}
+
 #[test]
 fn elrobot_sim_old_script_runs_in_the_simulator() {
     // The old fixed script from its own folded pose: it must run to the end and send arcs.

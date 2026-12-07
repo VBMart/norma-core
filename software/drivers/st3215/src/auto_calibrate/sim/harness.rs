@@ -82,6 +82,8 @@ pub struct Outcome {
     pub raised_after_fail: Vec<u8>,
     /// Of those, the motors that were not holding a load (> 18 %) when the run ended.
     pub raised_without_load: Vec<u8>,
+    /// Largest P gain any motor ran with while its torque was on (the run and the freeze).
+    pub max_p_with_torque: u8,
 }
 
 fn circular_diff(a: f64, b: f64) -> f64 {
@@ -280,6 +282,7 @@ fn run_trial_inner(trial: &Trial, record: Option<f64>) -> (Outcome, Option<Recor
             rest_contact_force: world.rest_contact,
             max_stop_torque: world.metrics.max_stop_torque,
             offset_writes: world.servos.iter().map(|s| s.offset_writes).sum(),
+            max_p_with_torque: world.metrics.max_p_with_torque,
             raised_after_fail,
             raised_without_load,
             ..Default::default()
