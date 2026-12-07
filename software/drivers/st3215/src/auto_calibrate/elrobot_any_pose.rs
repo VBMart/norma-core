@@ -113,6 +113,10 @@ const MIN_LEADER_VOLTAGE: f64 = 6.0;
 const RESTORE_HOLD_LOAD: i64 = 180;/// A measured range may differ from the URDF span by this many steps (~7 deg): printed parts
 /// and horn play differ a little from the model.
 const SPAN_TOLERANCE: f64 = 80.0;
+/// The same for the gripper (~18 deg): its stops are the printed jaws closing on each other
+/// and the open end of the jaw gear. A real follower gripper measured 132 steps more than
+/// the URDF span and works normally.
+const GRIPPER_SPAN_TOLERANCE: f64 = 200.0;
 /// Positions stay this far inside the 0..4095 window of the servo. A servo that holds a
 /// position right at the edge and sags across it sees an error of a full turn and runs off
 /// with all its torque, so the motors that carry weight get a wide margin.
@@ -273,6 +277,36 @@ enum Contact {
 pub(crate) fn present_load(raw: u16) -> i64 {
     let magnitude = (raw & 0x3FF) as i64;
     if raw & 0x400 != 0 { magnitude } else { -magnitude }
+}
+
+/// How far a measured range of joint `j` may differ from its URDF span (steps).
+fn span_tolerance(j: usize) -> f64 {
+    if j == J8 {
+        GRIPPER_SPAN_TOLERANCE
+    } else {
+        SPAN_TOLERANCE
+    }
+}
+
+/// Measured range of joint `j` against the URDF span: `Ok(true)` = fits, `Ok(false)` = too
+/// short, `Err` = too long.
+fn span_fits(j: usize, span: i64) -> CalResult<bool> {
+    let tolerance = span_tolerance(j);
+    let spans = expected_spans(j);
+    if spans.iter().any(|s| (span as f64 - s).abs() <= tolerance) {
+        return Ok(true);
+    }
+    let longest = spans.iter().cloned().fold(0.0, f64::max);
+    if span as f64 > longest + tolerance {
+        return Err(format!(
+            "Motor {}: range of {} steps is longer than expected ({:.0}); wrong joint or broken stop?",
+            j + 1,
+            span,
+            longest
+        )
+        .into());
+    }
+    Ok(false)
 }
 
 fn judge_window(samples: &VecDeque<(Instant, i64, i64)>, limit: f64) -> (Contact, f64) {
@@ -1610,21 +1644,7 @@ impl AnyPose<'_> {
 
     /// `Ok(true)` = fits, `Ok(false)` = too short, `Err` = too long.
     fn check_span(&self, j: usize, span: i64) -> CalResult<bool> {
-        let spans = expected_spans(j);
-        if spans.iter().any(|s| (span as f64 - s).abs() <= SPAN_TOLERANCE) {
-            return Ok(true);
-        }
-        let longest = spans.iter().cloned().fold(0.0, f64::max);
-        if span as f64 > longest + SPAN_TOLERANCE {
-            return Err(format!(
-                "Motor {}: range of {} steps is longer than expected ({:.0}); wrong joint or broken stop?",
-                j + 1,
-                span,
-                longest
-            )
-            .into());
-        }
-        Ok(false)
+        span_fits(j, span)
     }
 
     async fn raise_limit(&mut self, j: usize) -> CalResult<bool> {
@@ -1669,12 +1689,12 @@ impl AnyPose<'_> {
         let (lo, hi) = self.range(j).ok_or("range not known")?;
         let expected = if dir < 0 { lo } else { hi };
         for _ in 0..2 {
-            let travel = ((expected - self.j[j].u) * dir).max(0) + SPAN_TOLERANCE as i64 + 60;
+            let travel = ((expected - self.j[j].u) * dir).max(0) + span_tolerance(j) as i64 + 60;
             self.slow_at = Some(expected);
             let swept = self.sweep(j, dir, travel, coupling).await;
             self.slow_at = None;
             let (hit, u) = swept?;
-            if hit && (u - expected).abs() as f64 <= SPAN_TOLERANCE {
+            if hit && (u - expected).abs() as f64 <= span_tolerance(j) {
                 self.set_stop(j, dir, u);
                 return Ok(());
             }
@@ -2370,6 +2390,24 @@ mod tests {
         assert_eq!(judge_window(&w, 980.0).0, Contact::Idle);
         let w = window(&[(1000, 210), (1000, 205), (1001, 215)]);
         assert_eq!(judge_window(&w, 980.0).0, Contact::Idle);
+    }
+
+    /// The follower gripper of a real ElRobot (2026-12-07) measured 1568 steps between its
+    /// stops, 132 more than the URDF span (1436); the gripper works normally. The other
+    /// joints keep the tight tolerance.
+    #[test]
+    fn gripper_span_fits_a_real_gripper() {
+        // (Motor 8 has two spans: the follower gripper and the leader trigger.)
+        let spans = expected_spans(J8);
+        let longest = spans.iter().cloned().fold(0.0, f64::max).round() as i64;
+        let shortest = spans.iter().cloned().fold(f64::MAX, f64::min).round() as i64;
+        assert_eq!(longest, 1436);
+        assert_eq!(span_fits(J8, 1568).unwrap(), true);
+        assert!(span_fits(J8, longest + 201).is_err());
+        assert_eq!(span_fits(J8, shortest - 201).unwrap(), false);
+        let shoulder = expected_spans(J1)[0].round() as i64;
+        assert_eq!(span_fits(J1, shoulder + 80).unwrap(), true);
+        assert!(span_fits(J1, shoulder + 81 + 1).is_err());
     }
 
     /// Present Load as read from an ElRobot follower (ST3215, firmware 3.10) on 2026-12-07:
