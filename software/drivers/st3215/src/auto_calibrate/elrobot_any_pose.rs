@@ -143,6 +143,8 @@ const STALL_PUSH: f64 = 0.5;
 /// wrong (its goal does not get through). The sweep ends with an error.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 const SWEEP_GRACE: Duration = Duration::from_millis(500);
+/// How long to wait for a good read of a motor's registers after reads that timed out.
+const GOOD_READ_WAIT: Duration = Duration::from_secs(5);
 /// Watch on the holding shoulder of a leader (see `shoulder_giving_way`): fraction of its
 /// torque limit, load added by the running move (0.1 % duty), steps it may sink.
 const SHOULDER_SOFT: f64 = 0.80;
@@ -678,11 +680,24 @@ impl AnyPose<'_> {
         let addr = reg.address();
         let size = reg.size() as usize;
         let id = j as u8 + 1;
-        let motors = self.cal.next_motors().await?;
-        let Some(m) = motors.iter().find(|m| m.id == id as u32) else {
-            return Err(format!("Motor {} not found", id).into());
+        // A read that failed (time-out) shows the motor with an empty state until its next
+        // good read: wait for a state that holds the register.
+        let mut bytes = None;
+        let deadline = Instant::now() + GOOD_READ_WAIT;
+        while Instant::now() < deadline {
+            self.cal.check_stop().await?;
+            let motors = self.cal.next_motors().await?;
+            let Some(m) = motors.iter().find(|m| m.id == id as u32) else {
+                return Err(format!("Motor {} not found", id).into());
+            };
+            if let Some(b) = m.state.get(addr as usize..addr as usize + size) {
+                bytes = Some(b.to_vec());
+                break;
+            }
+        }
+        let Some(bytes) = bytes else {
+            return Err(format!("Motor {}: no good read of its registers", id).into());
         };
-        let bytes = m.state[addr as usize..addr as usize + size].to_vec();
         let present = if size == 1 { bytes[0] as u16 } else { u16::from_le_bytes([bytes[0], bytes[1]]) };
         if ok(present) {
             return Ok(());

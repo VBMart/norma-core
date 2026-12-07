@@ -58,6 +58,9 @@ pub struct Trial {
     pub pessimistic_offset: bool,
     /// Press Stop after this many (virtual) seconds of the run.
     pub stop_after_s: Option<u64>,
+    /// Reads of this motor (id) after its first one time out for the first 3 s of the run and
+    /// are published with an empty state, as the real driver does (see `SimBus::fail_read`).
+    pub failed_read: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -188,6 +191,9 @@ fn run_trial_inner(trial: &Trial, record: Option<f64>) -> (Outcome, Option<Recor
         .unwrap();
     rt.block_on(async {
         let (bus, rx) = SimBus::with_recording(world, record);
+        if let Some(id) = trial.failed_read {
+            bus.fail_read(id, 3.0);
+        }
         let driver = tokio::spawn(bus.clone().run());
         let stop = Arc::new(AtomicBool::new(false));
         let dyn_bus: Arc<dyn CalibrationBus> = bus.clone();
