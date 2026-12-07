@@ -61,6 +61,14 @@ pub struct Trial {
     /// Reads of this motor (id) after its first one time out for the first 3 s of the run and
     /// are published with an empty state, as the real driver does (see `SimBus::fail_read`).
     pub failed_read: Option<u32>,
+    /// Added to the run's estimate of the shoulder angle (deg), see `test_probe::BIAS`. On a
+    /// real follower the estimate was off by up to 23 deg (2026-12-07); the simulator's own
+    /// estimate is never that wrong.
+    pub estimate_bias_deg: f64,
+    /// The range of this motor (index) is this many steps longer than the model says, half
+    /// at each stop. (Real follower, 2026-12-07: motor 2 +50, motor 4 +42, and motor 4 up to
+    /// +89 when its stops were pressed harder.)
+    pub longer_range: Option<(usize, f64)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -84,6 +92,14 @@ pub struct Outcome {
     pub raised_without_load: Vec<u8>,
     /// Largest P gain any motor ran with while its torque was on (the run and the freeze).
     pub max_p_with_torque: u8,
+    /// The run's estimate of the shoulder angle minus the true angle (deg), and the same for
+    /// the old estimate (forearm taken as upright after forearm-up).
+    pub estimate_error_deg: Option<f64>,
+    pub upright_error_deg: Option<f64>,
+    /// True when the estimate came from the plumb-line fit (not from the fallback).
+    pub estimate_fitted: bool,
+    /// The whole error message of a failed run.
+    pub error: Option<String>,
 }
 
 fn circular_diff(a: f64, b: f64) -> f64 {
@@ -123,6 +139,14 @@ pub fn build_world(trial: &Trial) -> World {
         Start::RestPose => rest_pose(&world.model),
         _ => random_valid_pose(&world.model, &mut rng),
     };
+    if let Some((j, steps)) = trial.longer_range {
+        // Only the simulated arm: the run keeps the model it was built with. (The horn
+        // position belongs to the lower stop, so it moves with it.)
+        let half = steps / 2.0 / TICKS_PER_RAD;
+        world.model.joints[j].lower -= half;
+        world.model.joints[j].upper += half;
+        world.servos[j].horn -= world.model.joints[j].enc_dir * half * TICKS_PER_RAD;
+    }
 
     // Register contents left by an earlier life of the arm.
     let frozen = rng.uniform() < 0.6;
@@ -186,6 +210,9 @@ pub fn record_trial(trial: &Trial, period: f64) -> (Outcome, Recording, Vec<(u32
 
 fn run_trial_inner(trial: &Trial, record: Option<f64>) -> (Outcome, Option<Recording>, Vec<(u32, u32, f64, f64)>) {
     let world = build_world(trial);
+    // (The run and this function share one thread, see `rt` below.)
+    elrobot_any_pose::test_probe::BIAS.set(trial.estimate_bias_deg.to_radians());
+    elrobot_any_pose::test_probe::ESTIMATE.set(None);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
@@ -289,8 +316,21 @@ fn run_trial_inner(trial: &Trial, record: Option<f64>) -> (Outcome, Option<Recor
         };
         match result {
             Err(_) => out.reasons.push("timeout".to_string()),
-            Ok(Err(e)) => out.reasons.push(format!("error: {}", short(&e.to_string()))),
+            Ok(Err(e)) => {
+                out.reasons.push(format!("error: {}", short(&e.to_string())));
+                out.error = Some(e.to_string());
+            }
             Ok(Ok(())) => {}
+        }
+        if let Some(e) = elrobot_any_pose::test_probe::ESTIMATE.take() {
+            // True angle of motor 2 where the estimate was made, from its true lower stop.
+            let jd = &world.model.joints[1];
+            let from_lower = (e.raw as f64 - world.servos[1].horn).rem_euclid(TICKS_PER_REV);
+            let from_lower = if from_lower > jd.span_ticks() + 600.0 { from_lower - TICKS_PER_REV } else { from_lower };
+            let truth = jd.lower + jd.enc_dir * from_lower / TICKS_PER_RAD;
+            out.estimate_error_deg = Some((e.q2 - truth).to_degrees());
+            out.upright_error_deg = Some((e.upright - truth).to_degrees());
+            out.estimate_fitted = e.fitted;
         }
         if out.reasons.is_empty() {
             match &world.frozen_arcs {

@@ -175,6 +175,37 @@ const SHOULDER_CREEP: i64 = 60;
 const STAND_UP_ROUNDS_MAX: usize = 14;
 /// Planned poses must keep this distance (m) from the table and from the arm itself.
 const PLAN_CLEARANCE: f64 = 0.012;
+/// Plumb line of the forearm (see `plumb_fit`): a sample counts while motor 4 moves at this
+/// speed (steps/s) or faster. The fit is used only with this many samples in all, this many
+/// in each direction, over this range of forearm directions (rad), when gravity shows this
+/// many times above the scatter of the samples, and when the fit puts its own error below
+/// `PLUMB_MAX_ERROR` (rad). A fit that leans more than `PLUMB_MAX_LEAN` (rad) away from where
+/// `forearm_up` balanced the forearm is not believed either.
+///
+/// The numbers come from 20 recorded runs of a real follower (2026-12-07). With all samples
+/// of a run (155-1024, at least 44 each way, over 43-178 deg) gravity was 2.5-8.9 times the
+/// scatter, the fit put its error at 0.4-1.7 deg, and was within 7 deg of the truth. Fits on
+/// the last 8-12 s only that were more than 25 deg wrong had fewer samples, a range below
+/// 25 deg, gravity below 1.5 times the scatter, or an error of their own above 9 deg.
+const PLUMB_MIN_SPEED: f64 = 100.0;
+const PLUMB_MIN_SAMPLES: usize = 100;
+const PLUMB_MIN_EACH_WAY: usize = 30;
+const PLUMB_MIN_RANGE: f64 = 0.52;
+const PLUMB_MIN_SIGNAL: f64 = 2.0;
+const PLUMB_MAX_ERROR: f64 = 0.052;
+const PLUMB_MAX_LEAN: f64 = 0.79;
+/// The first search for the back stop of motor 2 has only an estimate of its angle. A stop
+/// within `SHOULDER_SEARCH` (deg) of where the estimate puts it is taken at once. When there
+/// is none, the search goes on for another `SHOULDER_SEARCH_MORE`; a stop before that
+/// window counts when it is still there with more torque.
+///
+/// On a real follower the old estimate was off by -23..+8 deg in 13 runs and the back stop
+/// is 2.2 deg behind the URDF limit, so two runs found nothing within 25 deg and failed. The
+/// model says the wider search is safe: with the estimate off by up to 50 deg either way the
+/// arm stays more than `PLAN_CLEARANCE` from the table and from itself over the whole range
+/// of motor 2 (test `shoulder_sweeps_stay_clear_with_a_wrong_angle_estimate`).
+const SHOULDER_SEARCH: f64 = 25.0;
+const SHOULDER_SEARCH_MORE: f64 = 25.0;
 
 /// Motor indexes (0-based) with readable names.
 const J1: usize = 0;
@@ -332,6 +363,161 @@ struct Gravity {
     minus_ok: bool,
 }
 
+/// One sample of motor 4 for the plumb line of the forearm.
+#[derive(Clone, Copy, Debug)]
+struct PlumbSample {
+    /// Time of the sample (s).
+    t: f64,
+    /// Direction of the forearm up to an unknown constant (rad): the positions of motors 2, 3
+    /// and 4 added up.
+    turn: f64,
+    /// Position of motor 4 (continuous steps), for its speed.
+    u4: i64,
+    /// Present load (0.1 % duty).
+    load: f64,
+    /// False when the motor was at its torque limit or off: the load says nothing then.
+    usable: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PlumbFit {
+    /// The value of `PlumbSample::turn` at which the forearm stands balanced over motor 4.
+    up: f64,
+    /// Gravity load of the level forearm, friction load, scatter of the samples (0.1 % duty).
+    gravity: f64,
+    friction: f64,
+    scatter: f64,
+    samples: usize,
+    /// Range of forearm directions the samples cover (rad).
+    range: f64,
+    /// Standard error of `up` as the fit itself sees it (rad). The samples are not
+    /// independent, so the true error is larger (about 3 times on the real arm).
+    error: f64,
+}
+
+/// Solves `a * x = b` for a small system (Gauss with pivoting); `None` when it has no single
+/// solution.
+fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
+    for i in 0..4 {
+        let pivot = (i..4).max_by(|&x, &y| a[x][i].abs().total_cmp(&a[y][i].abs()))?;
+        if a[pivot][i].abs() < 1e-9 {
+            return None;
+        }
+        a.swap(i, pivot);
+        b.swap(i, pivot);
+        for r in 0..4 {
+            if r != i {
+                let f = a[r][i] / a[i][i];
+                for c in 0..4 {
+                    a[r][c] -= f * a[i][c];
+                }
+                b[r] -= f * b[i];
+            }
+        }
+    }
+    Some([b[0] / a[0][0], b[1] / a[1][1], b[2] / a[2][2], b[3] / a[3][3]])
+}
+
+/// Where is "up" for the forearm? From the load of motor 4 while it moves.
+///
+/// A moving motor works against gravity, gearbox friction and its own speed:
+/// `load = -G * sin(turn - up) + F * sign(speed) + B * speed`. Friction and speed change sign
+/// with the direction of the move, gravity does not, so a least-squares fit over moves in
+/// both directions separates them; `up` is where gravity changes sign (and pushes away from
+/// it on both sides, which tells it from "hanging down").
+///
+/// Why not the load at rest (the wiggle of `measure_gravity`)? On a real follower the
+/// forearm is light: its gravity load 10 deg off vertical (about 1.5 % duty) is far below
+/// the gearbox friction (4 %). After a leg downhill the joint coasts to its goal and rests
+/// there with load 0, whatever gravity does, so the mean of the two legs is wrong by up to
+/// the friction. 23 runs on a real arm (2026-12-07): the forearm that `forearm_up` called
+/// balanced leaned -29..+20 deg (SD 12), and the shoulder angle estimated from it was off by
+/// the same amount. This fit over the recorded loads of 20 of those runs: SD 3 deg, worst 7.
+///
+/// `Err` says in plain words why the samples are not good enough.
+fn plumb_fit(samples: &[PlumbSample]) -> Result<PlumbFit, String> {
+    // Speed from the samples three before and three after (about 0.15 s).
+    const SIDE: usize = 3;
+    let Some(first) = samples.first() else {
+        return Err("no samples".into());
+    };
+    let mut rows: Vec<([f64; 4], f64)> = Vec::new();
+    let (mut lowest, mut highest) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut each_way = [0usize; 2];
+    for i in SIDE..samples.len().saturating_sub(SIDE) {
+        let (a, m, b) = (&samples[i - SIDE], &samples[i], &samples[i + SIDE]);
+        let dt = b.t - a.t;
+        // (A gap in the samples, or two with the same stamp: no speed.)
+        if !m.usable || !(0.05..=0.6).contains(&dt) || m.t - a.t < 0.01 || b.t - m.t < 0.01 {
+            continue;
+        }
+        let speed = (b.u4 - a.u4) as f64 / dt;
+        let before = (m.u4 - a.u4) as f64 / (m.t - a.t);
+        let after = (b.u4 - m.u4) as f64 / (b.t - m.t);
+        // Steady motion only: while it speeds up or brakes the load also moves the rotor.
+        if speed.abs() < PLUMB_MIN_SPEED || (before - after).abs() > 0.5 * speed.abs() {
+            continue;
+        }
+        let phi = m.turn - first.turn;
+        rows.push(([-phi.sin(), phi.cos(), speed.signum(), speed / 1000.0], m.load));
+        lowest = lowest.min(phi);
+        highest = highest.max(phi);
+        each_way[if speed > 0.0 { 1 } else { 0 }] += 1;
+    }
+    if rows.len() < PLUMB_MIN_SAMPLES || each_way[0].min(each_way[1]) < PLUMB_MIN_EACH_WAY {
+        return Err(format!("too few samples ({} one way, {} the other)", each_way[0], each_way[1]));
+    }
+    if highest - lowest < PLUMB_MIN_RANGE {
+        return Err(format!("the forearm moved over {:.0} deg only", (highest - lowest).to_degrees()));
+    }
+    let mut ata = [[0.0; 4]; 4];
+    let mut atb = [0.0; 4];
+    for (x, y) in &rows {
+        for i in 0..4 {
+            for k in 0..4 {
+                ata[i][k] += x[i] * x[k];
+            }
+            atb[i] += x[i] * y;
+        }
+    }
+    // When every move ran at the same speed, friction and the speed term cannot be told
+    // apart (they are not needed apart either). A small weight on "no speed term" keeps the
+    // fit defined then and changes nothing otherwise.
+    ata[3][3] += 1e-3 * rows.len() as f64;
+    let c = solve4(ata, atb).ok_or("the samples do not separate gravity from friction")?;
+    let scatter = (rows
+        .iter()
+        .map(|(x, y)| (x[0] * c[0] + x[1] * c[1] + x[2] * c[2] + x[3] * c[3] - y).powi(2))
+        .sum::<f64>()
+        / rows.len() as f64)
+        .sqrt();
+    // -G sin(phi - up) = -G cos(up) sin(phi) + G sin(up) cos(phi)
+    let gravity = c[0].hypot(c[1]);
+    if gravity < PLUMB_MIN_SIGNAL * scatter || gravity < 10.0 {
+        return Err(format!("gravity ({:.0}) does not stand out from the scatter ({:.0})", gravity, scatter));
+    }
+    // How well the samples pin down `up` = atan2(c1, c0): from the covariance of c0 and c1
+    // (two columns of the inverse of the normal matrix, times the scatter squared).
+    let (inv0, inv1) = (solve4(ata, [1.0, 0.0, 0.0, 0.0]), solve4(ata, [0.0, 1.0, 0.0, 0.0]));
+    let (Some(inv0), Some(inv1)) = (inv0, inv1) else {
+        return Err("the samples do not separate gravity from friction".into());
+    };
+    let variance = (c[0] * c[0] * inv1[1] + c[1] * c[1] * inv0[0] - 2.0 * c[0] * c[1] * inv0[1]) / gravity.powi(4);
+    let error = scatter * variance.max(0.0).sqrt();
+    if error > PLUMB_MAX_ERROR {
+        return Err(format!("the samples leave upright open by {:.0} deg", error.to_degrees()));
+    }
+    Ok(PlumbFit {
+        up: first.turn + c[1].atan2(c[0]),
+        gravity,
+        friction: c[2],
+        scatter,
+        samples: rows.len(),
+        range: highest - lowest,
+        error,
+    })
+}
+
 struct AnyPose<'a> {
     cal: &'a mut ST3215Calibrator,
     model: ArmModel,
@@ -372,6 +558,9 @@ struct AnyPose<'a> {
     slow_at: Option<i64>,
     /// EEPROM values changed for the run: (motor index, address, original bytes).
     restore: Vec<(usize, u8, Vec<u8>)>,
+    /// Samples of motor 4 for the plumb line of the forearm, kept while `plumb_on` is set.
+    plumb: Vec<PlumbSample>,
+    plumb_on: bool,
 }
 
 /// Starts the calibration in the background (same contract as `elrobot::auto_calibrate`).
@@ -462,6 +651,8 @@ pub(super) async fn run_any_pose_calibration(
         shoulder_uphill: 0,
         slow_at: None,
         restore: Vec::new(),
+        plumb: Vec::new(),
+        plumb_on: false,
     };
     let mut result = run.sequence().await;
     let offset_writes = run.offset_writes;
@@ -509,6 +700,7 @@ impl AnyPose<'_> {
     async fn refresh(&mut self) -> CalResult<()> {
         self.cal.check_stop().await?;
         let motors = self.cal.next_motors().await?;
+        let mut new_sample_of_4 = false;
         for m in motors {
             if m.id == 0 || m.id as usize > JOINTS {
                 continue;
@@ -549,6 +741,17 @@ impl AnyPose<'_> {
             j.error = m.error.is_some();
             j.stamp = m.monotonic_stamp_ns;
             j.seen = true;
+            new_sample_of_4 |= i == J4;
+        }
+        if self.plumb_on && new_sample_of_4 && self.plumb.len() < 50_000 {
+            let m = &self.j[J4];
+            self.plumb.push(PlumbSample {
+                t: m.stamp as f64 * 1e-9,
+                turn: self.forearm_turn(),
+                u4: m.u,
+                load: m.load as f64,
+                usable: m.torque_on && (m.load.abs() as f64) < m.limit_written.unwrap_or(1000) as f64 - 10.0,
+            });
         }
         Ok(())
     }
@@ -586,6 +789,12 @@ impl AnyPose<'_> {
 
     fn dir(&self, j: usize) -> f64 {
         self.model.joints[j].enc_dir
+    }
+
+    /// Direction of the forearm up to an unknown constant (rad): motors 2, 3 and 4 turn it
+    /// about the same axis.
+    fn forearm_turn(&self) -> f64 {
+        [J2, J3, J4].iter().map(|&j| self.dir(j) * self.j[j].u as f64).sum::<f64>() / TICKS_PER_RAD
     }
 
     fn q_at(&self, j: usize, u: i64) -> Option<f64> {
@@ -1832,6 +2041,10 @@ impl AnyPose<'_> {
         }
 
         self.cal.next_step("Motor 4: finding the first end").await?;
+        // From here to the estimate of the shoulder angle the wrist is straight and the arm
+        // is off the table: every move of motor 4 tells where "up" is (see `plumb_fit`).
+        self.plumb.clear();
+        self.plumb_on = true;
         self.stand_up().await?;
         self.forearm_up().await?;
         self.first_stop_of_forearm().await?;
@@ -2271,13 +2484,16 @@ impl AnyPose<'_> {
     }
 
     /// Motor 3 backwards to its stop while motor 4 turns the other way (forearm stays up).
-    /// With the plumb line of the forearm this also gives the angle of motor 2.
+    /// With the plumb line of the forearm this also gives the angle of motor 2. The plumb line
+    /// comes from the load of motor 4 during all its moves since step 7 began (`plumb_fit`);
+    /// "the forearm stands upright after `forearm_up`" is only the fallback.
     async fn first_stop_of_motor3(&mut self) -> CalResult<()> {
         self.forearm_up().await?;
         let (lo4, hi4) = self.range(J4).ok_or("motor 4 range not known")?;
         self.ensure_frame(J4, lo4, hi4).await?;
         self.wait_fresh(&[J2, J3, J4]).await?;
         let (u2_0, u3_0, u4_0) = (self.j[J2].u, self.j[J3].u, self.j[J4].u);
+        let turn_0 = self.forearm_turn();
         if self.j[J3].u_min.is_none() {
             let cap = self.model.span_ticks(J3) as i64 + 200;
             let coupling = Coupling::Counter { slave: J4, master0: u3_0, slave0: u4_0, spill: None };
@@ -2287,12 +2503,62 @@ impl AnyPose<'_> {
             }
             self.set_stop(J3, -1, u);
         }
+        self.plumb_on = false;
+        let samples = std::mem::take(&mut self.plumb);
         if self.j[J2].anchor.is_none() {
-            // Forearm direction: vertical at the start, then turned by motors 2, 3 and 4.
-            let turned = ((self.j[J2].u - u2_0) + (self.j[J3].u - u3_0) + (self.j[J4].u - u4_0)) as f64
-                / TICKS_PER_RAD;
-            let alpha = -FRAC_PI_2 + turned;
-            let q2 = alpha - self.q(J4).ok_or("motor 4 angle not known")? - self.q(J3).ok_or("motor 3 angle not known")?;
+            let q3 = self.q(J3).ok_or("motor 3 angle not known")?;
+            let q4 = self.q(J4).ok_or("motor 4 angle not known")?;
+            // Forearm direction, the old way: taken as vertical after `forearm_up`, then
+            // turned by motors 2, 3 and 4. Kept as the fallback and for the log.
+            let turned = self.forearm_turn() - turn_0;
+            let upright = -FRAC_PI_2 + turned - q4 - q3;
+            // (Every value the estimate is made of, so a wrong one shows its source.)
+            info!(
+                "Motor 2 estimate: motors 2/3/4 at {}/{}/{} after forearm-up, now at {}/{}/{}: forearm turned \
+                 {:.1} deg; motor 3 at {:.1} deg, motor 4 at {:.1} deg",
+                u2_0,
+                u3_0,
+                u4_0,
+                self.j[J2].u,
+                self.j[J3].u,
+                self.j[J4].u,
+                turned.to_degrees(),
+                q3.to_degrees(),
+                q4.to_degrees()
+            );
+            let fit = plumb_fit(&samples).and_then(|fit| {
+                // `forearm_up` is rough, but not that rough.
+                let lean = turn_0 - fit.up;
+                if lean.abs() > PLUMB_MAX_LEAN {
+                    return Err(format!("it puts the balanced forearm {:.0} deg off upright", lean.to_degrees()));
+                }
+                Ok(fit)
+            });
+            let q2 = match &fit {
+                Ok(fit) => {
+                    info!(
+                        "Plumb line from the load of motor 4 while it moved: {} samples over {:.0} deg, gravity {:.0}, \
+                         friction {:.0}, scatter {:.0}, error {:.1} deg; after forearm-up the forearm leaned {:.1} deg",
+                        fit.samples,
+                        fit.range.to_degrees(),
+                        fit.gravity,
+                        fit.friction,
+                        fit.scatter,
+                        fit.error.to_degrees(),
+                        (turn_0 - fit.up).to_degrees()
+                    );
+                    -FRAC_PI_2 + (self.forearm_turn() - fit.up) - q4 - q3
+                }
+                Err(why) => {
+                    info!(
+                        "No plumb line from the load of motor 4 ({}); the forearm is taken as upright after forearm-up",
+                        why
+                    );
+                    upright
+                }
+            };
+            #[cfg(test)]
+            let q2 = test_probe::estimate(self.j[J2].raw, q2, upright, fit.is_ok());
             let jd = self.model.joints[J2];
             if q2 < jd.lower - deg(20.0) || q2 > jd.upper + deg(20.0) {
                 return Err(format!(
@@ -2302,7 +2568,11 @@ impl AnyPose<'_> {
                 .into());
             }
             self.j[J2].anchor = Some((self.j[J2].u, q2.clamp(jd.lower, jd.upper)));
-            info!("Motor 2: estimated angle {:.1} deg", q2.to_degrees());
+            info!(
+                "Motor 2: estimated angle {:.1} deg ({:.1} deg with the forearm taken as upright)",
+                q2.to_degrees(),
+                upright.to_degrees()
+            );
         }
         Ok(())
     }
@@ -2315,25 +2585,47 @@ impl AnyPose<'_> {
         self.ensure_frame(J2, lo - 250, hi + 250).await?;
         let pose = self.tables[J2 - 1].pose(self.q(J2).ok_or("motor 2 angle not known")?);
         self.goto_pitch(pose).await?;
-        // First stop: only an estimate of the angle exists, so accept the stop within 25 deg
-        // of where it should be.
-        let travel = (lo - self.j[J2].u).abs() + (deg(25.0) * TICKS_PER_RAD) as i64;
-        let (hit, u) = self.sweep(J2, -1, travel, Coupling::Balanced).await?;
+        // First stop: only an estimate of the angle exists (see `SHOULDER_SEARCH`).
+        let near = (deg(SHOULDER_SEARCH) * TICKS_PER_RAD) as i64;
+        let far = near + (deg(SHOULDER_SEARCH_MORE) * TICKS_PER_RAD) as i64;
+        let travel = (lo - self.j[J2].u).abs() + near;
+        let (mut hit, mut u) = self.sweep(J2, -1, travel, Coupling::Balanced).await?;
+        if !hit && self.overloaded.is_none() {
+            // Nothing where the estimate says: the shoulder was further forward than
+            // estimated. The other two pitch motors already hold the pose for the back stop
+            // (the balance table ends there), so motor 2 simply goes on.
+            info!(
+                "Motor 2: no stop within {:.0} deg of where the estimate puts it; searching {:.0} deg further",
+                SHOULDER_SEARCH, SHOULDER_SEARCH_MORE
+            );
+            (hit, u) = self.sweep(J2, -1, far - near, Coupling::Balanced).await?;
+        }
         if !hit {
             return Err("Motor 2: no stop found where the plumb line says it should be".into());
         }
-        if (u - lo).abs() as f64 > deg(25.0) * TICKS_PER_RAD {
-            info!("Motor 2: stalled {} steps before the expected stop", u - lo);
+        if u - lo > near {
+            // Well before the expected place: a motor that stalls under the weight of the arm
+            // gets further with more torque, a stop does not give.
+            info!("Motor 2: stopped {} steps before the expected stop", u - lo);
             if self.raise_limit(J2).await? {
-                let (hit2, u2) = self.sweep(J2, -1, travel, Coupling::Balanced).await?;
-                if hit2 && (u2 - lo).abs() as f64 <= deg(25.0) * TICKS_PER_RAD {
-                    self.j[J2].anchor = None;
-                    self.set_stop(J2, -1, u2);
-                    return self.find_predicted_stop(J2, 1, Coupling::Balanced).await;
+                let (hit2, u2) = self.sweep(J2, -1, (u - lo).abs() + near, Coupling::Balanced).await?;
+                let at_estimate = (u2 - lo).abs() <= near;
+                let same_place = (u2 - u).abs() <= 2 * STALL_STEPS && u2 - lo <= far;
+                if hit2 && (at_estimate || same_place) {
+                    u = u2;
+                } else {
+                    return Err(self.too_weak(J2, "it stalls before its back stop"));
                 }
+            } else {
+                return Err(self.too_weak(J2, "it stalls before its back stop"));
             }
-            return Err(self.too_weak(J2, "it stalls before its back stop"));
         }
+        // (How far off the estimate was: the stop is at the lower limit of the joint.)
+        info!(
+            "Motor 2: back stop found {:.1} deg {} where the estimate put it",
+            ((u - lo).abs() as f64 / TICKS_PER_RAD).to_degrees(),
+            if u < lo { "behind" } else { "before" }
+        );
         self.j[J2].anchor = None;
         self.set_stop(J2, -1, u);
         self.find_predicted_stop(J2, 1, Coupling::Balanced).await
@@ -2371,6 +2663,37 @@ impl AnyPose<'_> {
     }
 }
 
+/// Test hooks for the simulator: what the run estimated for the shoulder, and a way to make
+/// that estimate wrong on purpose (the simulator's loads at rest are cleaner than a real
+/// arm's, so its estimate is never as far off as the real one was).
+#[cfg(test)]
+pub(super) mod test_probe {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct Estimate {
+        /// Raw position of motor 2 (0..4095) when the angle was estimated.
+        pub raw: i64,
+        /// Estimated angle of motor 2 (rad), before `BIAS`.
+        pub q2: f64,
+        /// The same with the forearm taken as upright after forearm-up (the old estimate).
+        pub upright: f64,
+        /// True when `q2` comes from the plumb-line fit, false when it is `upright`.
+        pub fitted: bool,
+    }
+
+    thread_local! {
+        /// Added to the estimate (rad).
+        pub static BIAS: Cell<f64> = const { Cell::new(0.0) };
+        pub static ESTIMATE: Cell<Option<Estimate>> = const { Cell::new(None) };
+    }
+
+    pub fn estimate(raw: i64, q2: f64, upright: f64, fitted: bool) -> f64 {
+        ESTIMATE.set(Some(Estimate { raw, q2, upright, fitted }));
+        q2 + BIAS.get()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2401,6 +2724,183 @@ mod tests {
         assert_eq!(judge_window(&w, 980.0).0, Contact::Idle);
         let w = window(&[(1000, 210), (1000, 205), (1001, 215)]);
         assert_eq!(judge_window(&w, 980.0).0, Contact::Idle);
+    }
+
+    /// One move of the forearm for `forearm_samples`: motor 4 runs at `speed` (steps/s) until
+    /// the forearm leans `to` degrees from upright. With `counter` motor 3 turns the other way
+    /// (as in `first_stop_of_motor3`): motor 4 runs through `to` degrees, the lean stays.
+    struct Move {
+        to: f64,
+        speed: f64,
+        counter: bool,
+    }
+
+    fn mv(to: f64, speed: f64) -> Move {
+        Move { to, speed, counter: false }
+    }
+
+    /// Samples of motor 4 on an arm like the real follower of 2026-12-07: gravity 92,
+    /// friction 40, speed term 260 per 1000 steps/s, scatter about 20 (all 0.1 % duty). The
+    /// forearm starts `start` degrees from upright and rests half a second after each move.
+    /// At rest the joint sits on its goal with load 0, whatever gravity does, as the real
+    /// one did after a leg downhill. `up` is the value of `turn` at upright.
+    fn forearm_samples(up: f64, start: f64, moves: &[Move]) -> Vec<PlumbSample> {
+        let mut noise = 12345u64;
+        let mut samples = Vec::new();
+        let (mut t, mut lean, mut u4) = (100.0, start.to_radians(), 0.0f64);
+        let mut sample = |t: f64, lean: f64, u4: f64, speed: f64| {
+            noise = noise.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let scatter = ((noise >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 70.0;
+            let moving = -92.0 * lean.sin() + 40.0 * speed.signum() + 0.26 * speed + scatter;
+            PlumbSample {
+                t,
+                turn: up + lean,
+                u4: u4.round() as i64,
+                load: if speed == 0.0 { 0.0 } else { moving },
+                usable: true,
+            }
+        };
+        for m in moves {
+            let way = if m.counter { m.to.to_radians() } else { m.to.to_radians() - lean };
+            let speed = m.speed * way.signum();
+            let mut left = way.abs() * TICKS_PER_RAD;
+            while left > 0.0 {
+                samples.push(sample(t, lean, u4, speed));
+                let step = speed * 0.025;
+                u4 += step;
+                if !m.counter {
+                    lean += step / TICKS_PER_RAD;
+                }
+                left -= step.abs();
+                t += 0.025;
+            }
+            for _ in 0..20 {
+                samples.push(sample(t, lean, u4, 0.0));
+                t += 0.025;
+            }
+        }
+        samples
+    }
+
+    #[test]
+    fn plumb_fit_finds_upright_from_the_moves_of_a_run() {
+        // What motor 4 does between "forearm up" and the estimate of the shoulder angle: out
+        // to its first stop and back (sweep and move speed), a second `forearm_up` (slow
+        // steps, here ending 20 deg off as in the two failed real runs), then it turns
+        // against motor 3 with the forearm direction unchanged.
+        let up = 7.3;
+        let moves = [
+            mv(-45.0, 500.0),
+            mv(12.0, 400.0),
+            mv(38.0, 160.0),
+            mv(20.0, 320.0),
+            Move { to: 60.0, speed: 500.0, counter: true },
+        ];
+        let fit = plumb_fit(&forearm_samples(up, 12.0, &moves)).expect("a fit");
+        assert!((fit.up - up).abs() < deg(4.0), "upright off by {:.1} deg", (fit.up - up).to_degrees());
+        assert!((fit.gravity - 92.0).abs() < 20.0, "gravity {:.0}", fit.gravity);
+        // (20 deg off upright the load at rest would have said nothing: 92 * sin(20 deg) =
+        // 31 is less than the friction.)
+    }
+
+    #[test]
+    fn plumb_fit_works_when_every_move_has_the_same_speed() {
+        // Friction and the speed term cannot be told apart then; upright can.
+        let moves = [mv(-40.0, 400.0), mv(30.0, 400.0), mv(-10.0, 400.0)];
+        let fit = plumb_fit(&forearm_samples(1.0, 10.0, &moves)).expect("a fit");
+        assert!((fit.up - 1.0).abs() < deg(4.0), "upright off by {:.1} deg", (fit.up - 1.0).to_degrees());
+    }
+
+    #[test]
+    fn plumb_fit_from_two_moves_only_is_rough_or_refused() {
+        // One move out and one back at another speed: the difference between the speeds
+        // looks like a bit of gravity. When such a fit is not refused it is rough, but still
+        // far inside the search for the back stop of motor 2.
+        for (start, far) in [(10.0, -40.0), (20.0, 75.0), (-15.0, 50.0)] {
+            if let Ok(fit) = plumb_fit(&forearm_samples(-2.0, start, &[mv(far, 500.0), mv(start, 400.0)])) {
+                assert!((fit.up + 2.0).abs() < deg(15.0), "upright off by {:.1} deg", (fit.up + 2.0).to_degrees());
+            }
+        }
+    }
+
+    #[test]
+    fn plumb_fit_refuses_samples_that_cannot_show_upright() {
+        // One direction only: friction cannot be told from gravity.
+        assert!(plumb_fit(&forearm_samples(0.0, -50.0, &[mv(40.0, 500.0)])).is_err());
+        // A few degrees only.
+        let wiggle: Vec<Move> = (0..8).map(|k| mv(if k % 2 == 0 { 12.0 } else { 0.0 }, 300.0)).collect();
+        assert!(plumb_fit(&forearm_samples(0.0, 0.0, &wiggle)).is_err());
+        // Standing still, and nothing at all.
+        let still: Vec<Move> = (0..8).map(|_| mv(5.0, 300.0)).collect();
+        assert!(plumb_fit(&forearm_samples(0.0, 5.0, &still)).is_err());
+        assert!(plumb_fit(&[]).is_err());
+    }
+
+    /// Samples of motor 4 recorded on a real arm, one run per text. First line: label, the
+    /// value of "turn" at upright, "turn" where `forearm_up` left the forearm (steps; turn =
+    /// positions of motors 2, 3 and 4 added up). Then one line per sample: time (s), turn,
+    /// position of motor 4, load (0.1 % duty), 1 when the motor was below its torque limit.
+    /// Returns the samples, and how far the forearm really leaned after `forearm_up` (rad).
+    fn recorded_run(text: &str) -> (String, Vec<PlumbSample>, f64, f64) {
+        let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+        let head: Vec<&str> = lines.next().expect("a head line").split(',').collect();
+        let (up, balanced): (f64, f64) = (head[1].parse().unwrap(), head[2].parse().unwrap());
+        let samples = lines
+            .map(|l| {
+                let v: Vec<f64> = l.split(',').map(|x| x.parse().unwrap()).collect();
+                PlumbSample { t: v[0], turn: v[1] / TICKS_PER_RAD, u4: v[2] as i64, load: v[3], usable: v[4] != 0.0 }
+            })
+            .collect();
+        (head[0].to_string(), samples, up / TICKS_PER_RAD, (balanced - up) / TICKS_PER_RAD)
+    }
+
+    /// The fit on the recorded samples of a failed real run (S09, 2026-12-07, steps 7 and 8;
+    /// angles from the calibration the arm had before the run, good to about 3 deg). After
+    /// `forearm_up` the forearm leaned 20 deg, the shoulder estimate was 23 deg off and the
+    /// back stop was not found.
+    #[test]
+    fn plumb_fit_sees_the_lean_of_the_failed_real_run() {
+        let (_, samples, up, lean) = recorded_run(include_str!("testdata/plumb_s09.csv"));
+        assert!((lean.to_degrees() - 19.7).abs() < 0.1);
+        let fit = plumb_fit(&samples).expect("a fit");
+        assert!((fit.up - up).abs() < deg(5.0), "upright off by {:.1} deg", (fit.up - up).to_degrees());
+    }
+
+    /// The same for every run exported to a folder (`PLUMB_RECORDED=<dir>`, one file per run
+    /// in the format of `recorded_run`); prints one line per run.
+    /// `PLUMB_RECORDED=<dir> cargo test -p st3215 --release plumb_fit_on_recorded_runs -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn plumb_fit_on_recorded_runs() {
+        let dir = std::env::var("PLUMB_RECORDED").expect("PLUMB_RECORDED=<dir>");
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        let mut errors = Vec::new();
+        for file in files {
+            let (label, samples, up, lean) = recorded_run(&std::fs::read_to_string(&file).unwrap());
+            match plumb_fit(&samples) {
+                Ok(fit) => {
+                    println!(
+                        "{:5} forearm_up left the forearm {:6.1} deg off; fit off by {:5.1} deg ({} samples over {:.0} deg, \
+                         gravity {:.0}, friction {:.0}, scatter {:.0}, own error {:.1} deg)",
+                        label,
+                        lean.to_degrees(),
+                        (fit.up - up).to_degrees(),
+                        fit.samples,
+                        fit.range.to_degrees(),
+                        fit.gravity,
+                        fit.friction,
+                        fit.scatter,
+                        fit.error.to_degrees()
+                    );
+                    errors.push((fit.up - up).to_degrees());
+                }
+                Err(why) => println!("{:5} forearm_up left the forearm {:6.1} deg off; no fit: {}", label, lean.to_degrees(), why),
+            }
+        }
+        let worst = errors.iter().fold(0.0f64, |a, e| a.max(e.abs()));
+        println!("{} fits, worst {:.1} deg", errors.len(), worst);
+        assert!(worst < 10.0);
     }
 
     /// The follower gripper of a real ElRobot (2026-12-07) measured 1568 steps between its
