@@ -643,6 +643,41 @@ mod tests {
     }
 
     #[test]
+    fn shoulder_sweeps_stay_clear_with_a_wrong_angle_estimate() {
+        // The first sweeps of motor 2 run on an estimate of its angle (any-pose calibration,
+        // `stops_of_motor2`): the other two pitch motors take the balance pose for the
+        // believed angle, not for the true one. A real follower's estimate was off by up to
+        // 23 deg. Whatever the error up to 50 deg either way, the arm must stay clear of the
+        // table and of itself all the way to both stops.
+        for variant in [ArmVariant::Follower, ArmVariant::Leader] {
+            let m = ArmModel::new(variant);
+            let table = m.balance_table(1);
+            let jd = m.joints[1];
+            for error_deg in (-50..=50).step_by(5) {
+                let error = (error_deg as f64).to_radians();
+                let mut truth = jd.lower;
+                while truth <= jd.upper {
+                    let others = table.at(truth + error);
+                    let mut q = [0.0; JOINTS];
+                    q[1] = truth;
+                    q[2] = others[0];
+                    q[3] = others[1];
+                    let clearance = m.clearance(&q);
+                    assert!(
+                        clearance > 0.012,
+                        "{:?}: estimate off by {} deg, motor 2 at {:.0} deg: clearance {:.3} m",
+                        variant,
+                        error_deg,
+                        truth.to_degrees(),
+                        clearance
+                    );
+                    truth += 0.5f64.to_radians();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn expected_spans_cover_both_variants() {
         assert_eq!(expected_spans(1).len(), 1);
         assert_eq!(expected_spans(6).len(), 2);

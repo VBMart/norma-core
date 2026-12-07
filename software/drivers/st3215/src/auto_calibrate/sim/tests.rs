@@ -24,6 +24,8 @@ fn trial(seed: u64, profile: usize, start: Start, algo: Algo) -> Trial {
         pessimistic_offset: false,
         stop_after_s: None,
         failed_read: None,
+        estimate_bias_deg: 0.0,
+        longer_range: None,
     }
 }
 
@@ -272,6 +274,61 @@ fn elrobot_sim_any_pose_runs_with_the_configured_gains() {
 }
 
 #[test]
+fn elrobot_sim_any_pose_estimates_the_shoulder_angle_from_the_plumb_line() {
+    // The shoulder angle at the end of step 8 comes from the load of motor 4 while it moved
+    // (`plumb_fit`), not from "the forearm stands upright after forearm-up".
+    for (seed, profile) in [(80_005, FOLLOWER), (80_010, FOLLOWER), (80_001, LEADER_7V_191)] {
+        let o = assert_pass(trial(seed, profile, Start::RandomResting, Algo::AnyPose));
+        assert!(o.estimate_fitted, "seed {}: no plumb-line fit", seed);
+        let error = o.estimate_error_deg.expect("an estimate");
+        assert!(error.abs() < 5.0, "seed {}: shoulder estimate off by {:.1} deg", seed, error);
+    }
+}
+
+#[test]
+fn elrobot_sim_any_pose_finds_the_back_stop_with_a_wrong_shoulder_estimate() {
+    // Real follower, 2026-12-07 (runs T02 and S09): the estimate of the shoulder angle was
+    // 21 and 23 deg too low and the back stop is 2.2 deg behind the URDF limit (range 2152
+    // steps, model 2102), so no stop was found within 25 deg of the expected place and the
+    // run failed with "no stop found where the plumb line says it should be". The search
+    // must go on and find it. An estimate that is too high puts the stop well before the
+    // expected place; that must not end as "too weak" either.
+    for bias in [-24.0, -40.0, 24.0, 40.0] {
+        let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+        t.estimate_bias_deg = bias;
+        t.longer_range = Some((1, 50.0));
+        let o = run_trial(&t);
+        assert!(o.pass, "estimate off by {} deg: {:?}", bias, o.error);
+        assert!(o.max_error_ticks <= ARC_TOLERANCE_TICKS);
+    }
+    // A leader too.
+    let mut t = trial(80_001, LEADER_7V_191, Start::RandomResting, Algo::AnyPose);
+    t.estimate_bias_deg = -30.0;
+    assert_pass(t);
+}
+
+#[test]
+fn elrobot_sim_any_pose_gives_up_when_the_back_stop_is_nowhere_near() {
+    // Off by more than the whole search (50 deg): a clean error, nothing falls.
+    let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+    t.estimate_bias_deg = -62.0;
+    let o = run_trial(&t);
+    assert!(!o.pass && !o.fell, "{:?}", o.reasons);
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("Motor 2: no stop found")), "{:?}", o.error);
+}
+
+#[test]
+fn elrobot_sim_any_pose_accepts_ranges_like_the_real_follower() {
+    // Ranges of a real follower (median of 10 runs, 2026-12-07) are a little longer than the
+    // URDF spans: motor 2 +50 steps, motor 4 +42. Both are inside the tolerance.
+    for longer in [(1, 50.0), (3, 42.0)] {
+        let mut t = trial(80_010, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+        t.longer_range = Some(longer);
+        assert_pass(t);
+    }
+}
+
+#[test]
 fn elrobot_sim_old_script_runs_in_the_simulator() {
     // The old fixed script from its own folded pose: it must run to the end and send arcs.
     // (How good its result is, is reported by the Monte-Carlo run, not asserted here.)
@@ -480,6 +537,32 @@ fn elrobot_sim_monte_carlo() {
         new_out.iter().filter(|o| o.fell).count(),
         wrong
     );
+    // Shoulder angle estimate (end of step 8) against the true angle, per supply.
+    for (profile, p) in supply_profiles().iter().enumerate() {
+        let of = |pick: fn(&Outcome) -> Option<f64>| -> Vec<f64> {
+            new.iter().zip(&new_out).filter(|(t, _)| t.profile == profile).filter_map(|(_, o)| pick(o)).collect()
+        };
+        let stats = |v: &[f64]| {
+            let n = v.len().max(1) as f64;
+            let mean = v.iter().sum::<f64>() / n;
+            let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n).sqrt();
+            let worst = v.iter().fold(0.0f64, |a, x| a.max(x.abs()));
+            format!("mean {:+.1} sd {:.1} worst {:.1}", mean, sd, worst)
+        };
+        let (fit, upright) = (of(|o| o.estimate_error_deg), of(|o| o.upright_error_deg));
+        let fitted = new.iter().zip(&new_out).filter(|(t, o)| t.profile == profile && o.estimate_fitted).count();
+        if !fit.is_empty() {
+            println!(
+                "NEW shoulder estimate error, {} ({} runs, {} with a plumb-line fit), deg: {}; with the forearm \
+                 taken as upright: {}",
+                p.name,
+                fit.len(),
+                fitted,
+                stats(&fit),
+                stats(&upright)
+            );
+        }
+    }
     println!(
         "NEW failed runs: {} left protection raised on a holding motor, {} on a motor without load",
         new_out.iter().filter(|o| o.raised_after_fail.len() > o.raised_without_load.len()).count(),
