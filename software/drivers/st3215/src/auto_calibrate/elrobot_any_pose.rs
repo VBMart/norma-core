@@ -265,6 +265,14 @@ enum Contact {
 /// Judges one window of `(time, position, load in sweep direction)` samples. `limit` is the
 /// torque limit of the motor in the units of the load (0.1 %). Returns the verdict and the
 /// mean push.
+/// Present Load (0.1 % of full duty) signed like the drive: positive while the motor drives
+/// towards higher positions. The servo sets the sign bit (bit 10) the other way round: it is
+/// set while the motor drives towards higher positions (measured on an ST3215, firmware 3.10).
+pub(crate) fn present_load(raw: u16) -> i64 {
+    let magnitude = (raw & 0x3FF) as i64;
+    if raw & 0x400 != 0 { magnitude } else { -magnitude }
+}
+
 fn judge_window(samples: &VecDeque<(Instant, i64, i64)>, limit: f64) -> (Contact, f64) {
     let lowest = samples.iter().map(|s| s.1).min().unwrap_or(0);
     let highest = samples.iter().map(|s| s.1).max().unwrap_or(0);
@@ -496,7 +504,7 @@ impl AnyPose<'_> {
             let speed = rd16(RamRegister::PresentSpeed.address());
             j.speed = (speed & 0x7FFF) as i64 * if speed & 0x8000 != 0 { -1 } else { 1 };
             let load = rd16(RamRegister::PresentLoad.address());
-            j.load = (load & 0x3FF) as i64 * if load & 0x400 != 0 { -1 } else { 1 };
+            j.load = present_load(load);
             j.load_avg = if j.seen { j.load_avg + LOAD_SMOOTHING * (j.load as f64 - j.load_avg) } else { j.load as f64 };
             j.torque_on = s[RamRegister::TorqueEnable.address() as usize] != 0;
             j.goal = crate::protocol::get_motor_goal_position(s) as i64;
@@ -2347,5 +2355,18 @@ mod tests {
         assert_eq!(judge_window(&w, 980.0).0, Contact::Idle);
         let w = window(&[(1000, 210), (1000, 205), (1001, 215)]);
         assert_eq!(judge_window(&w, 980.0).0, Contact::Idle);
+    }
+
+    /// Present Load as read from an ElRobot follower (ST3215, firmware 3.10) on 2026-12-07:
+    /// the gripper driven into its stop towards lower positions read 200 (sign bit clear),
+    /// and driven towards higher positions read 0x400 | 80. The calibration wants the load
+    /// signed like the drive: positive towards higher positions.
+    #[test]
+    fn present_load_sign_matches_a_real_servo() {
+        assert_eq!(present_load(200), -200);
+        assert_eq!(present_load(0x400 | 80), 80);
+        assert_eq!(present_load(0), 0);
+        // Bits above the sign bit are not part of the value.
+        assert_eq!(present_load(0x800 | 0x400 | 5), 5);
     }
 }

@@ -101,11 +101,11 @@ fn check_held_arm_stays_and_shows_gravity_in_the_load() {
         let gap = (world.theta[i] - world.q[i]).abs();
         assert!(gap <= c.backlash_half[i] + 1.0 / c.gear_k[i] + 1e-6, "joint {} gap {}", i + 1, gap);
     }
-    // Present Load of motor 4 shows the duty (sign bit 10), within the read noise.
+    // Present Load of motor 4 shows the duty (see `present_load`), within the read noise.
     world.sample_registers(3);
     let reg = crate::protocol::RamRegister::PresentLoad.address() as usize;
     let raw = u16::from_le_bytes([world.servos[3].reg[reg], world.servos[3].reg[reg + 1]]);
-    let load = (raw & 0x3FF) as f64 * if raw & 0x400 != 0 { -1.0 } else { 1.0 };
+    let load = crate::auto_calibrate::elrobot_any_pose::present_load(raw) as f64;
     assert!((load - world.servos[3].duty * 1000.0).abs() < 40.0, "load {} duty {}", load, world.servos[3].duty);
 }
 
