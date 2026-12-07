@@ -329,6 +329,32 @@ fn elrobot_sim_any_pose_accepts_ranges_like_the_real_follower() {
 }
 
 #[test]
+fn elrobot_sim_any_pose_reports_a_stop_past_the_expected_place_as_a_longer_range() {
+    // Real follower, 2026-12-07 (pose P14): motor 4 reached its second stop 81 steps past the
+    // predicted place (tolerance 80). That was handled as "stopped short": the torque limit
+    // was raised, the stop gave 8 steps more, and the run ended with "Motor 4 too weak ...
+    // it stalls 89 steps before its stop". A stop past the expected place is a longer
+    // range, and must be reported as that, without pushing harder.
+    for (motor, steps) in [(3, 120.0), (1, 110.0)] {
+        let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+        t.longer_range = Some((motor, steps));
+        let o = run_trial(&t);
+        let error = o.error.clone().unwrap_or_default();
+        assert!(!o.pass && !o.fell, "{:?}", o.reasons);
+        assert!(!error.contains("too weak"), "motor {}: {}", motor + 1, error);
+        assert!(
+            error.contains(&format!("Motor {}: stop found", motor + 1)) && error.contains("longer than expected"),
+            "motor {}: {}",
+            motor + 1,
+            error
+        );
+        // The stop was not pressed with a raised torque limit (follower sweep limits: 38 %
+        // of 2.9 N*m for motor 2, less for motor 4, plus what stops the moving arm).
+        assert!(o.max_stop_torque < 4.0, "motor {}: {:.1} N*m into a stop", motor + 1, o.max_stop_torque);
+    }
+}
+
+#[test]
 fn elrobot_sim_old_script_runs_in_the_simulator() {
     // The old fixed script from its own folded pose: it must run to the end and send arcs.
     // (How good its result is, is reported by the Monte-Carlo run, not asserted here.)
