@@ -1895,18 +1895,41 @@ impl AnyPose<'_> {
     }
 
     /// Goes for a stop whose position is already predicted (other stop + expected span).
+    ///
+    /// A stop short of the predicted place may be a stall: the torque limit is raised once.
+    /// A stop PAST the predicted place is no stall, and more torque only presses the stop
+    /// further in: the run ends with the "range is longer" error. (A real follower, motor 4,
+    /// 2026-12-07: stops 81 and then, with more torque, 89 steps past the prediction were
+    /// taken for "stopped short" and reported as "too weak ... stalls 89 steps before its
+    /// stop".)
     async fn find_predicted_stop(&mut self, j: usize, dir: i64, coupling: Coupling) -> CalResult<()> {
         let (lo, hi) = self.range(j).ok_or("range not known")?;
         let expected = if dir < 0 { lo } else { hi };
+        let tolerance = span_tolerance(j) as i64;
         for _ in 0..2 {
-            let travel = ((expected - self.j[j].u) * dir).max(0) + span_tolerance(j) as i64 + 60;
+            let travel = ((expected - self.j[j].u) * dir).max(0) + tolerance + 60;
             self.slow_at = Some(expected);
             let swept = self.sweep(j, dir, travel, coupling).await;
             self.slow_at = None;
             let (hit, u) = swept?;
-            if hit && (u - expected).abs() as f64 <= span_tolerance(j) {
+            // Steps past the predicted place (negative: short of it).
+            let past = (u - expected) * dir;
+            if hit && past.abs() <= tolerance {
                 self.set_stop(j, dir, u);
                 return Ok(());
+            }
+            if hit && past > 0 {
+                let longest = expected_spans(j).iter().cloned().fold(0.0, f64::max);
+                return Err(format!(
+                    "Motor {}: stop found {} steps past the expected place: range of {} steps is longer than \
+                     expected ({:.0}, tolerance {}); wrong joint, broken stop, or a stop that gives way under the push?",
+                    j + 1,
+                    past,
+                    (u - if dir < 0 { hi } else { lo }).abs(),
+                    longest,
+                    tolerance
+                )
+                .into());
             }
             if !hit && self.overloaded.is_none() {
                 return Err(format!(
@@ -1915,7 +1938,7 @@ impl AnyPose<'_> {
                 )
                 .into());
             }
-            info!("Motor {}: stopped {} steps before the expected stop", j + 1, (expected - u) * dir);
+            info!("Motor {}: stopped {} steps before the expected stop", j + 1, -past);
             if self.overloaded.is_some() || !self.raise_limit(j).await? {
                 break;
             }
