@@ -1895,7 +1895,8 @@ impl AnyPose<'_> {
             let u = self.j[j].u;
             self.last_wiggle[j] = Some((u, m));
             both_free = m.plus_ok && m.minus_ok;
-            log::debug!(
+            // Info, not debug: a wrong "Balanced" can only be understood from these readings.
+            info!(
                 "Motor {}: gravity probe at {}: +{:.0} ({}) -{:.0} ({})",
                 j + 1, u, m.l_plus, m.plus_ok, m.l_minus, m.minus_ok
             );
@@ -2788,6 +2789,10 @@ impl AnyPose<'_> {
                 Raise::BlockedUp(dir) => {
                     // Vertical is beyond this stop. Record the stop, then turn motor 3 (or 2)
                     // so that vertical comes inside the range of motor 4.
+                    info!(
+                        "Motor 4: upright lies beyond its stop going {:+}; turning motor 3 (or 2) 50 deg to make room",
+                        dir
+                    );
                     let (hit, u) = self.sweep(J4, dir, 400, Coupling::None).await?;
                     if hit {
                         self.set_stop(J4, dir, u);
