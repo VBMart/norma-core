@@ -2808,45 +2808,6 @@ impl AnyPose<'_> {
         Err("Motor 4: cannot bring the forearm up".into())
     }
 
-    /// Forearm up for step 8, by the plumb line when the moves of motor 4 so far give one.
-    ///
-    /// `forearm_up` balances the forearm by wiggles, and those place "up" within 15-20 deg at
-    /// best (see `plumb_fit`). On a real follower (2026-12-08, start pose S07) they walked
-    /// motor 4 from 15 deg off upright past upright into the stop it had just found, 36 deg
-    /// further; "upright is behind this stop" then turned motor 3 and the shoulder to make
-    /// room, twice, and the shoulder ended 75 deg back with the forearm 121 deg off upright.
-    /// The plumb line had it right within 3 deg all along.
-    async fn forearm_up_by_plumb(&mut self) -> CalResult<()> {
-        if let Ok(fit) = plumb_fit(&self.plumb) {
-            self.wait_fresh(&[J4]).await?;
-            let u4 = self.j[J4].u;
-            let way = (self.dir(J4) * (fit.up - self.forearm_turn()) * TICKS_PER_RAD).round() as i64;
-            // Not into a stop: 15 deg of room to the known one, and to where the other must be.
-            let room = (deg(15.0) * TICKS_PER_RAD) as i64;
-            let span = self.model.span_ticks(J4) as i64;
-            let reachable = match (self.j[J4].u_min, self.j[J4].u_max) {
-                (Some(a), Some(b)) => (a + room..=b - room).contains(&(u4 + way)),
-                (Some(a), None) => (a + room..=a + span - room).contains(&(u4 + way)),
-                (None, Some(b)) => (b - span + room..=b - room).contains(&(u4 + way)),
-                (None, None) => false,
-            };
-            if reachable && way.abs() <= (deg(60.0) * TICKS_PER_RAD) as i64 {
-                info!(
-                    "Motor 4: forearm up by the plumb line ({} samples, error {:.1} deg): {:+} steps",
-                    fit.samples,
-                    fit.error.to_degrees(),
-                    way
-                );
-                if self.move_rebalanced(J4, u4 + way).await? {
-                    return Ok(());
-                }
-            } else {
-                info!("Motor 4: the plumb line puts upright {:+} steps away, out of reach; balancing by wiggles", way);
-            }
-        }
-        self.forearm_up().await
-    }
-
     /// Moves one motor to a position in the phase where the pitch angles are not known yet.
     /// When the move stops because a holding motor (the shoulder) is loaded too much, motor 2
     /// re-balances the column and the move goes on. Returns false when it cannot get there.
@@ -2914,7 +2875,7 @@ impl AnyPose<'_> {
     /// comes from the load of motor 4 during all its moves since step 7 began (`plumb_fit`);
     /// "the forearm stands upright after `forearm_up`" is only the fallback.
     async fn first_stop_of_motor3(&mut self) -> CalResult<()> {
-        self.forearm_up_by_plumb().await?;
+        self.forearm_up().await?;
         let (lo4, hi4) = self.range(J4).ok_or("motor 4 range not known")?;
         self.ensure_frame(J4, lo4, hi4).await?;
         self.wait_fresh(&[J2, J3, J4]).await?;
@@ -2952,20 +2913,14 @@ impl AnyPose<'_> {
                 q3.to_degrees(),
                 q4.to_degrees()
             );
-            let fit = plumb_fit(&samples);
-            if let Ok(fit) = &fit {
-                // The fit has passed its own checks; the wiggles of `forearm_up` have none.
-                // When the two disagree this much the fit is used all the same: in the one
-                // real run where they did (2026-12-08, S07, 121 deg apart), the fit was right
-                // within 3 deg and the run failed on the estimate made without it.
+            let fit = plumb_fit(&samples).and_then(|fit| {
+                // `forearm_up` is rough, but not that rough.
                 let lean = turn_0 - fit.up;
                 if lean.abs() > PLUMB_MAX_LEAN {
-                    log::warn!(
-                        "The plumb line puts the forearm {:.0} deg off where it was balanced by wiggles; the plumb line is used",
-                        lean.to_degrees()
-                    );
+                    return Err(format!("it puts the balanced forearm {:.0} deg off upright", lean.to_degrees()));
                 }
-            }
+                Ok(fit)
+            });
             let q2 = match &fit {
                 Ok(fit) => {
                     info!(
