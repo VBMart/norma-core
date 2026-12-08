@@ -178,6 +178,18 @@ const SHOULDER_PUSHED_BACK: i64 = 10;
 /// Stand-up rounds (motors 4, 3, 2 each) before the arm must be up. Most arms settle in two;
 /// an arm that starts wedged on the table was seen to need a fifth.
 const STAND_UP_ROUNDS: usize = 6;
+/// The arm counts as standing when, in one round, none of the three joints needed more than
+/// this many moves to be called balanced (a climb step, a lift-off, a step away from a
+/// block; the wiggles themselves do not count).
+///
+/// One wiggle cannot place the balance point better than about 15 deg: on a real follower
+/// the forearm leaned up to 18 deg after `raise` had called it balanced (35 runs,
+/// 2026-12-08, measured by the plumb-line fit). A reading just above the threshold makes the
+/// joint take its first step of 20 deg, the next reading is below the threshold, and the
+/// step has unbalanced the other two. With "every joint moved less than 80 steps" as the
+/// rule, 26 of 35 runs never settled and used all `STAND_UP_ROUNDS` (median 87 s); the later
+/// rounds only moved the joints to and fro inside that uncertainty.
+const SETTLED_MOVES: u32 = 1;
 /// A leader shoulder at its torque limit can still lift the arm, very slowly. While it moves
 /// this many steps or more per round, the stand-up goes on, up to this many rounds.
 const SHOULDER_CREEP: i64 = 60;
@@ -203,6 +215,12 @@ const PLUMB_MIN_RANGE: f64 = 0.52;
 const PLUMB_MIN_SIGNAL: f64 = 2.0;
 const PLUMB_MAX_ERROR: f64 = 0.052;
 const PLUMB_MAX_LEAN: f64 = 0.79;
+/// The fit needs motor 4 to move both ways over a good range. The moves of the run do that
+/// only by chance (a first stop close to "forearm up" leaves a short way out and back), so
+/// the forearm is swung on purpose once: this far (deg) to each side of where `forearm_up`
+/// left it, at this speed (steps/s). About 5 s, 70 or more samples each way over 60 deg.
+const PLUMB_SWING: f64 = 30.0;
+const PLUMB_SWING_SPEED: f64 = 300.0;
 /// The first search for the back stop of motor 2 has only an estimate of its angle. A stop
 /// within `SHOULDER_SEARCH` (deg) of where the estimate puts it is taken at once. When there
 /// is none, the search goes on for another `SHOULDER_SEARCH_MORE`; a stop before that
@@ -668,6 +686,8 @@ struct AnyPose<'a> {
     /// it then moved freely both ways: its gearbox friction alone leaves such loads, and the
     /// rule is not used for it until the next stand-up.
     outward_is_friction: [bool; JOINTS],
+    /// Moves the last `raise` made besides its wiggles (see `SETTLED_MOVES`).
+    raise_moves: u32,
 }
 
 /// Starts the calibration in the background (same contract as `elrobot::auto_calibrate`).
@@ -764,6 +784,7 @@ pub(super) async fn run_any_pose_calibration(
         trace_on: false,
         last_wiggle: [None; JOINTS],
         outward_is_friction: [false; JOINTS],
+        raise_moves: 0,
     };
     let mut result = run.sequence().await;
     let offset_writes = run.offset_writes;
@@ -1799,6 +1820,7 @@ impl AnyPose<'_> {
     /// the way). Step sizes come from a sine fit through the last two gravity readings.
     async fn raise(&mut self, j: usize) -> CalResult<Raise> {
         let limit = self.limit[j] * 1000.0;
+        self.raise_moves = 0;
         let mut prev: Option<(i64, f64)> = None;
         let mut amplitude = 0.0f64;
         let mut last_g = 0.0;
@@ -1849,6 +1871,7 @@ impl AnyPose<'_> {
                 }
                 prev = None;
                 stalled = None;
+                self.raise_moves += 2;
                 if self.leader && j == J2 {
                     // (The shoulder of a leader is never pushed 25 deg into the unknown.)
                     // Get away from the contact: the side that moves freely is the way out.
@@ -1927,6 +1950,7 @@ impl AnyPose<'_> {
                     // Balanced but touching something on one side: move away from it and look
                     // again, so the reading is not disturbed by the contact.
                     backed_off += 1;
+                    self.raise_moves += 2;
                     let away: i64 = if m.plus_ok { 1 } else { -1 };
                     let step = (deg(12.0) * TICKS_PER_RAD) as i64;
                     self.move_joints(&[(j, u + away * step)], MOVE_SPEED).await?;
@@ -1974,6 +1998,7 @@ impl AnyPose<'_> {
                     // the block once and look again: off the table the reading is true; at a
                     // real stop the next reading leads straight back to it.
                     stepped_back = true;
+                    self.raise_moves += 2;
                     let shoulder_before = self.j[J2].load_avg.abs();
                     self.nudge(j, -dir, (deg(30.0) * TICKS_PER_RAD) as i64).await?;
                     let stopped = self.overloaded.is_some();
@@ -2017,6 +2042,7 @@ impl AnyPose<'_> {
             let step = (step.clamp(deg(5.0), max_step) * TICKS_PER_RAD) as i64;
             prev = Some((u, g));
             uphill = dir;
+            self.raise_moves += 1;
             // Closed-loop step: the goal lead grows until the joint has really moved that far
             // (a plain goal would fall short by the P-controller droop under load).
             if !self.nudge(j, dir, step).await? && self.overloaded.is_none() {
@@ -2288,9 +2314,11 @@ impl AnyPose<'_> {
         // is off the table: every move of motor 4 tells where "up" is (see `plumb_fit`).
         self.plumb.clear();
         self.plumb_on = true;
-        self.stand_up().await?;
+        // (No second stand-up here: `forearm_up` puts the forearm up again, and the shoulder
+        // is re-balanced by the moves that need it. The wrist sweeps do not move the column.)
         self.forearm_up().await?;
         self.first_stop_of_forearm().await?;
+        self.plumb_swing().await?;
 
         self.cal.next_step("Motor 3: finding the first end").await?;
         self.first_stop_of_motor3().await?;
@@ -2496,7 +2524,7 @@ impl AnyPose<'_> {
                 if matches!(result, Raise::Weak | Raise::Stuck) {
                     settled = false;
                 }
-                settled &= (self.j[j].u - before).abs() < 80;
+                settled &= self.raise_moves <= SETTLED_MOVES;
                 last[j] = result;
             }
             if settled {
@@ -2745,6 +2773,25 @@ impl AnyPose<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Swings the forearm to both sides of where it stands, for the plumb line (see
+    /// `PLUMB_SWING`). It stays clear of the stop of motor 4 that is already known; on the
+    /// other side the next stop is more than 90 deg away. A swing that loads a holding motor
+    /// too much is simply ended: the fit then works with what it has, or is not used.
+    async fn plumb_swing(&mut self) -> CalResult<()> {
+        self.wait_fresh(&[J4]).await?;
+        let up = self.j[J4].u;
+        let w = (deg(PLUMB_SWING) * TICKS_PER_RAD) as i64;
+        let lo = self.j[J4].u_min.map_or(up - w, |stop| (stop + 60).max(up - w)).min(up);
+        let hi = self.j[J4].u_max.map_or(up + w, |stop| (stop - 60).min(up + w)).max(up);
+        for target in [hi, lo, up] {
+            if !self.move_joints(&[(J4, target)], PLUMB_SWING_SPEED).await? {
+                self.move_rebalanced(J4, up).await?;
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// From "forearm up", one of the two stops of motor 4 is at most ~100 deg away and the
