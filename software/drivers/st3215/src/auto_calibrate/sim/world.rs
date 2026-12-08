@@ -12,7 +12,11 @@ const STOP_STIFFNESS: f64 = 1200.0; // N*m/rad
 const CONTACT_STIFFNESS: f64 = 15_000.0; // N/m
 const CONTACT_DAMPING: f64 = 40.0; // N*s/m
 /// Duty reaches 100 % at this position error (steps) with P coefficient 16.
-const FULL_DUTY_ERROR_AT_P16: f64 = 50.0;
+/// (The real follower is softer: its load grows by 0.44 % per step at P 16, so 100 % at about
+/// 228 steps - recorded 2026-12-08. `World::full_duty_error` lets a trial use that.)
+pub const FULL_DUTY_ERROR_AT_P16: f64 = 50.0;
+/// The same as measured on a real ST3215 follower.
+pub const FULL_DUTY_ERROR_REAL: f64 = 228.0;
 const CURRENT_UNIT_A: f64 = 0.0065;
 
 /// Fall detection: a pitch joint that moves with gravity faster than this ...
@@ -258,6 +262,25 @@ pub struct Metrics {
     pub fell: Option<(u8, f64)>,
     /// Largest P gain any motor ran with while its torque was on.
     pub max_p_with_torque: u8,
+    /// When the first "Standing up" step began (s).
+    pub stand_up_started: Option<f64>,
+    /// The true state of the arm when that step ended.
+    pub stood: Option<Stood>,
+}
+
+/// The arm at the end of the first stand-up, as the simulator knows it. (Clearance and lean
+/// are only printed, with the outcome of a single trial.)
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub struct Stood {
+    /// How long the step took (s).
+    pub seconds: f64,
+    /// Smallest gap between the arm (from the upper arm on) and the table (m).
+    pub clearance: f64,
+    /// Angle between the forearm and straight up (deg).
+    pub lean_deg: f64,
+    /// Height of the wrist above the table (m).
+    pub wrist_height: f64,
 }
 
 pub struct World {
@@ -276,6 +299,10 @@ pub struct World {
     pub offset_write_restarts_profile: bool,
     pub(super) fall_angle: [f64; JOINTS],
     pub(super) friction: [f64; JOINTS],
+    /// Position error (steps) at which the servo reaches full duty with P 16.
+    pub(super) full_duty_error: f64,
+    /// Stall torque of every motor as a fraction of the profile's.
+    pub(super) strength: [f64; JOINTS],
     /// Largest contact force (N) of the last physics step.
     pub(super) last_contact: f64,
     /// Contact force (N) of the resting arm before the run started.
@@ -308,6 +335,8 @@ impl World {
             offset_write_restarts_profile: true,
             fall_angle: [0.0; JOINTS],
             friction,
+            full_duty_error: FULL_DUTY_ERROR_AT_P16,
+            strength: [1.0; JOINTS],
             last_contact: 0.0,
             rest_contact: 0.0,
             detailed: false,
@@ -345,6 +374,22 @@ impl World {
     }
 
     pub fn set_phase(&mut self, phase: &str) {
+        const STAND_UP: &str = "Standing up";
+        if phase == STAND_UP && self.metrics.stand_up_started.is_none() {
+            self.metrics.stand_up_started = Some(self.t);
+        }
+        // (Only when the run goes on to its next step: a stand-up that ends with an error has
+        // not called the arm standing.)
+        let next_step = self.phase == STAND_UP && phase.starts_with("Motor ");
+        if let (Some(started), None, true) = (self.metrics.stand_up_started, self.metrics.stood, next_step) {
+            // Forearm: from the axis of motor 4 to the axis of the wrist pitch (motor 6).
+            let frames = self.model.fk(&self.q);
+            let (elbow, wrist) = (frames.origin[4], frames.origin[6]);
+            let along = sub(wrist, elbow);
+            let lean = (along[2] / norm(along)).clamp(-1.0, 1.0).acos().to_degrees();
+            self.metrics.stood =
+                Some(Stood { seconds: self.t - started, clearance: self.clearance(), lean_deg: lean, wrist_height: wrist[2] });
+        }
         self.phase = phase.to_string();
     }
 
@@ -484,7 +529,7 @@ impl World {
             let displayed = self.displayed(i);
             let enc_speed = self.model.joints[i].enc_dir * self.qd[i]; // rad/s in encoder direction
             let (stall, no_load) = (self.profile.stall_torque, self.profile.no_load_speed);
-            tau[i] += self.servo_step(i, displayed, enc_speed, dt, stall, no_load, 0.0);
+            tau[i] += self.servo_step(i, displayed, enc_speed, dt, stall * self.strength[i], no_load, 0.0);
         }
 
         // Integrate with Coulomb friction (never reverses the motion within a step).
@@ -552,7 +597,7 @@ impl World {
             } else {
                 s.sp += step;
             }
-            let kp = s.reg[EepromRegister::PCoef.address() as usize] as f64 / 16.0 / FULL_DUTY_ERROR_AT_P16;
+            let kp = s.reg[EepromRegister::PCoef.address() as usize] as f64 / 16.0 / self.full_duty_error;
             let lim = s.torque_limit();
             let mut error = s.sp - displayed;
             if error.abs() <= deadband {
