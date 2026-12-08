@@ -22,6 +22,15 @@
 //!    lifts a folded arm. The result is a compact, upright arm with the
 //!    forearm pointing up - far from the table - and a plumb-line reference
 //!    for the pitch angles.
+//!    A joint that lies on the table also holds with a load of about zero. It
+//!    is told from a balanced one by its wiggle: on a support both legs end
+//!    pushing outwards (`FOLLOWER_OUTWARD`). Such a joint is first lifted off
+//!    (`lift_off`): of the two sides, the one that can be pushed 25 degrees
+//!    with a load that levels off is the way up; the other one stalls or
+//!    keeps growing (it presses on the table). "Balanced" is only said after
+//!    a wiggle that moved freely both ways and did not look like a support.
+//!    A follower shoulder that cannot lift the arm as it lies gets more
+//!    torque for the next round, after the other two have folded the arm.
 //! 4. Wrist (7, 5, 6): full sweeps to both stops; they are free up there.
 //! 5. Motor 4: nearest stop from "forearm up". Motor 3: back stop while motor
 //!    4 keeps the forearm up. From then on all pitch angles are known. The
@@ -229,6 +238,26 @@ const LEADER_LIMIT_CAP: f64 = 0.98;
 /// gearbox friction alone can explain. More than that means the joint presses on something.
 const FOLLOWER_FRICTION_BAND: f64 = 240.0;
 const LEADER_FRICTION_BAND: f64 = 440.0;
+/// A joint that rests on a support (the table, a stop reached through the rest of the arm)
+/// sits in a hollow: whichever way the wiggle goes, it has to keep pushing that way. Both
+/// legs ending with this much push outwards (0.1 % duty) mean a support, also when the
+/// difference stays inside the friction band.
+///
+/// From 1384 wiggles of 30 recorded runs of a real follower (2026-12-07/08, P 16): the
+/// first wiggle of motor 4 of a run that starts with the hand on the table reads +56..+132
+/// one way and -56..-141 the other; 41 wiggles had both legs outwards by 40 or more, 34 of
+/// them the first ones of a run and all of them during a stand-up. In free air the leg that
+/// goes downhill coasts to its goal and rests with a load near zero, or both legs show the
+/// sign of gravity. The servos are soft (0.44 % duty per step of error), so the neighbours
+/// give way when a joint presses on the table: the difference of the two legs was 136-233,
+/// below the friction band, the mean was near zero, and the joint was called balanced.
+const FOLLOWER_OUTWARD: f64 = 40.0;
+const LEADER_OUTWARD: f64 = 75.0;
+/// A joint found resting on a support is lifted off it by this much (deg) before its gravity
+/// is measured again: far enough to carry its own weight (the first 5-9 deg only take up
+/// the play and the give of the neighbours), and further than it can press into the table
+/// with its probe torque limit.
+const LIFT_OFF: f64 = 25.0;
 
 fn deg(d: f64) -> f64 {
     d.to_radians()
@@ -355,6 +384,46 @@ fn judge_window(samples: &VecDeque<(Instant, i64, i64)>, limit: f64) -> (Contact
     (contact, push)
 }
 
+/// Does a wiggle with these loads after the leg towards + and the leg towards - (both legs
+/// moved freely) show a joint that rests on a support? See `FOLLOWER_OUTWARD`.
+fn rests_on_support(l_plus: f64, l_minus: f64, band: f64, outward: f64) -> bool {
+    l_plus - l_minus > band || (l_plus >= outward && l_minus <= -outward)
+}
+
+/// Did the load of a push grow all the way (pressing on something that gives) or level
+/// off (lifting a weight)? `trace` holds (steps moved, load in the direction of the push)
+/// for a push of `travel` steps. A weight is fully carried after the first third of
+/// `LIFT_OFF`; a spring keeps growing.
+fn push_was_a_press(trace: &[(i64, f64)], travel: i64) -> bool {
+    let mean = |from: f64, to: f64| {
+        let (mut sum, mut n) = (0.0, 0);
+        for &(moved, load) in trace {
+            let part = moved as f64 / travel as f64;
+            if part >= from && part <= to {
+                sum += load;
+                n += 1;
+            }
+        }
+        (n >= 3).then(|| sum / n as f64)
+    };
+    match (mean(0.35, 0.55), mean(0.8, 1.0)) {
+        (Some(middle), Some(end)) => end > 1.5 * middle.max(0.0) + 40.0,
+        _ => false,
+    }
+}
+
+/// Result of `lift_off`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Lift {
+    /// The joint moved all the way and carries its weight there.
+    Free,
+    /// It stalled on the way, or pressed on something that gives.
+    Blocked,
+    /// A holding motor (index) ran out of torque.
+    Holder(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Gravity {
     /// Load after approaching from below / from above (0.1 % duty).
     l_plus: f64,
@@ -561,6 +630,17 @@ struct AnyPose<'a> {
     /// Samples of motor 4 for the plumb line of the forearm, kept while `plumb_on` is set.
     plumb: Vec<PlumbSample>,
     plumb_on: bool,
+    /// (steps moved, load in the direction of the push) of the running `nudge`, kept while
+    /// `trace_on` is set (see `lift_off`).
+    trace: Vec<(i64, f64)>,
+    trace_on: bool,
+    /// The last gravity wiggle of every motor: position, load after the leg towards + and
+    /// towards -, and whether each leg moved freely. For the log.
+    last_wiggle: [Option<(i64, Gravity)>; JOINTS],
+    /// Set for a motor whose wiggle showed the loads of a support (`FOLLOWER_OUTWARD`) where
+    /// it then moved freely both ways: its gearbox friction alone leaves such loads, and the
+    /// rule is not used for it until the next stand-up.
+    outward_is_friction: [bool; JOINTS],
 }
 
 /// Starts the calibration in the background (same contract as `elrobot::auto_calibrate`).
@@ -653,6 +733,10 @@ pub(super) async fn run_any_pose_calibration(
         restore: Vec::new(),
         plumb: Vec::new(),
         plumb_on: false,
+        trace: Vec::new(),
+        trace_on: false,
+        last_wiggle: [None; JOINTS],
+        outward_is_friction: [false; JOINTS],
     };
     let mut result = run.sequence().await;
     let offset_writes = run.offset_writes;
@@ -1573,6 +1657,9 @@ impl AnyPose<'_> {
                 return Ok(false);
             }
             let moved = (self.j[j].u - p0) * dir;
+            if self.trace_on {
+                self.trace.push((moved, (self.j[j].load * dir) as f64));
+            }
             if moved >= w {
                 return Ok(true);
             }
@@ -1699,6 +1786,11 @@ impl AnyPose<'_> {
         let mut contact_tries = 0;
         let mut stepped_back = false;
         let mut uphill: i64 = 1;
+        // The side the joint was last lifted off a support to, and the direction of a climb
+        // that stalled at the torque limit.
+        let mut lifted: Option<i64> = None;
+        let mut stalled: Option<i64> = None;
+        let mut both_free = false;
         // A weak arm must creep: a big step of the column past its balance point cannot be
         // caught again by a motor that has little torque to spare.
         let (first_step, max_step, tries) = match (self.leader, j == J2) {
@@ -1712,29 +1804,86 @@ impl AnyPose<'_> {
                 return Ok(Raise::HolderWeak(holder));
             }
             let u = self.j[j].u;
+            self.last_wiggle[j] = Some((u, m));
+            both_free = m.plus_ok && m.minus_ok;
             log::debug!(
                 "Motor {}: gravity probe at {}: +{:.0} ({}) -{:.0} ({})",
                 j + 1, u, m.l_plus, m.plus_ok, m.l_minus, m.minus_ok
             );
             let band = if self.leader { LEADER_FRICTION_BAND } else { FOLLOWER_FRICTION_BAND };
-            if m.plus_ok && m.minus_ok && m.l_plus - m.l_minus > band {
+            let outward = match (self.outward_is_friction[j], self.leader) {
+                (true, _) => f64::INFINITY,
+                (false, true) => LEADER_OUTWARD,
+                (false, false) => FOLLOWER_OUTWARD,
+            };
+            if both_free && rests_on_support(m.l_plus, m.l_minus, band, outward) {
                 // Both legs needed real effort in their own direction: the joint lies on
                 // something (table, another part) and the load says nothing about gravity.
-                // Get away from the contact: the side that moves freely is the way out.
                 contact_tries += 1;
+                info!(
+                    "Motor {}: rests on a support at {} (wiggle {:+.0} / {:+.0}), try {}",
+                    j + 1, u, m.l_plus, m.l_minus, contact_tries
+                );
                 if contact_tries > 4 {
                     return Ok(Raise::Stuck);
                 }
-                let step = (deg(9.0) * TICKS_PER_RAD) as i64;
-                for away in [1, -1] {
-                    let reached = self.move_joints(&[(j, u + away * step)], MOVE_SPEED).await?;
-                    if reached && (self.j[j].u - u) * away > step * 2 / 3 {
-                        break;
-                    }
-                    self.move_joints(&[(j, u)], MOVE_SPEED).await?;
-                }
                 prev = None;
+                stalled = None;
+                if self.leader && j == J2 {
+                    // (The shoulder of a leader is never pushed 25 deg into the unknown.)
+                    // Get away from the contact: the side that moves freely is the way out.
+                    let step = (deg(9.0) * TICKS_PER_RAD) as i64;
+                    for away in [1, -1] {
+                        let reached = self.move_joints(&[(j, u + away * step)], MOVE_SPEED).await?;
+                        if reached && (self.j[j].u - u) * away > step * 2 / 3 {
+                            break;
+                        }
+                        self.move_joints(&[(j, u)], MOVE_SPEED).await?;
+                    }
+                    continue;
+                }
+                // One side lifts the joint off its support, the other presses it on. The
+                // wiggle cannot tell them apart (both push back), a longer push can: a weight
+                // is carried and the joint goes on, a press stalls or grows all the way.
+                // (A side that was tried before and led back here was the press. Without that,
+                // the side that pushed back less goes first: the table is stiffer than a
+                // weight that is only partly carried yet.)
+                let softer = if m.l_plus.abs() <= m.l_minus.abs() { 1 } else { -1 };
+                let first = lifted.map(|side| -side).unwrap_or(softer);
+                let before = lifted.take();
+                for side in [first, -first] {
+                    match self.lift_off(j, side).await? {
+                        Lift::Free => {
+                            if before == Some(-side) && m.l_plus - m.l_minus <= band {
+                                // It went freely the other way before, came back, and now
+                                // goes freely this way: nothing holds it here. Those
+                                // loads were its own friction.
+                                info!("Motor {}: free both ways; the loads of its wiggle are friction", j + 1);
+                                self.outward_is_friction[j] = true;
+                            }
+                            lifted = Some(side);
+                            uphill = side;
+                            break;
+                        }
+                        Lift::Holder(holder) => return Ok(Raise::HolderWeak(holder)),
+                        Lift::Blocked => {
+                            self.move_joints(&[(j, u)], MOVE_SPEED).await?;
+                        }
+                    }
+                }
                 continue;
+            }
+            if let Some(side) = stalled.take() {
+                let blocked = if side > 0 { !m.plus_ok } else { !m.minus_ok };
+                if j == J2 && !self.leader && blocked {
+                    // The shoulder showed a clear load, started uphill, stalled at its torque
+                    // limit, and that side is still shut: the arm is too heavy for it as it
+                    // lies (stretched out). The other side is only the way back down onto
+                    // the support, and its small load is not "balanced". The next round
+                    // folds the arm further before the shoulder tries again.
+                    info!("Motor 2: cannot lift the arm as it lies (stalled at {} going {:+})", u, side);
+                    return Ok(Raise::Weak);
+                }
             }
             let weak_at = if self.leader { 0.6 } else { 0.85 };
             let heavy_both = m.l_plus * m.l_minus > 0.0 && m.l_plus.abs().min(m.l_minus.abs()) > weak_at * limit;
@@ -1759,9 +1908,22 @@ impl AnyPose<'_> {
                     // again, so the reading is not disturbed by the contact.
                     backed_off += 1;
                     let away: i64 = if m.plus_ok { 1 } else { -1 };
-                    self.move_joints(&[(j, u + away * (deg(12.0) * TICKS_PER_RAD) as i64)], MOVE_SPEED).await?;
+                    let step = (deg(12.0) * TICKS_PER_RAD) as i64;
+                    self.move_joints(&[(j, u + away * step)], MOVE_SPEED).await?;
+                    if (self.j[j].u - u) * away < step / 2 {
+                        // Shut on one side and no way out on the other: the joint is not
+                        // balanced, it sits between two things (a shoulder between its stop
+                        // and an arm too heavy for it reads like this).
+                        info!("Motor {}: shut one way at {} and cannot move away the other way", j + 1, u);
+                        return Ok(Raise::Stuck);
+                    }
                     prev = None;
                     continue;
+                }
+                if !both_free {
+                    // No load, one side shut, and every look from further away led back
+                    // here: the balance point is at this stop (or just behind it).
+                    return Ok(Raise::BlockedUp(if m.plus_ok { -1 } else { 1 }));
                 }
                 return Ok(Raise::Balanced);
             }
@@ -1837,7 +1999,9 @@ impl AnyPose<'_> {
             uphill = dir;
             // Closed-loop step: the goal lead grows until the joint has really moved that far
             // (a plain goal would fall short by the P-controller droop under load).
-            self.nudge(j, dir, step).await?;
+            if !self.nudge(j, dir, step).await? && self.overloaded.is_none() {
+                stalled = Some(dir);
+            }
             if let Some(holder) = self.overloaded {
                 // This step loaded another motor too much: take it back.
                 let back = (self.j[j].u - u) * dir;
@@ -1847,7 +2011,43 @@ impl AnyPose<'_> {
                 return Ok(Raise::HolderWeak(holder));
             }
         }
-        Ok(if last_g.abs() < 40.0 { Raise::Balanced } else { Raise::Stuck })
+        // (A small load read with one side shut is the load of a joint lying on something.)
+        Ok(if last_g.abs() < 40.0 && both_free { Raise::Balanced } else { Raise::Stuck })
+    }
+
+    /// Pushes joint `j` `LIFT_OFF` degrees towards `side` with its probe torque limit, to get
+    /// it off a support. `Free`: it got there and carries a steady load (its weight, or
+    /// nothing). `Blocked`: it stalled or the load grew all the way (it presses on the
+    /// support, and the neighbours give way); the joint is then somewhere on the way.
+    async fn lift_off(&mut self, j: usize, side: i64) -> CalResult<Lift> {
+        let travel = (deg(LIFT_OFF) * TICKS_PER_RAD) as i64;
+        self.wait_fresh(&[j]).await?;
+        let u0 = self.j[j].u;
+        self.trace.clear();
+        self.trace_on = true;
+        let moved = self.nudge(j, side, travel).await;
+        self.trace_on = false;
+        let moved = moved?;
+        let went = (self.j[j].u - u0) * side;
+        if let Some(holder) = self.overloaded {
+            info!("Motor {}: lift-off {:+} stopped after {} steps: motor {} is at its limit", j + 1, side, went, holder + 1);
+            return Ok(Lift::Holder(holder));
+        }
+        let press = moved && push_was_a_press(&self.trace, travel);
+        info!(
+            "Motor {}: lift-off {:+}: {} steps, {}",
+            j + 1,
+            side,
+            went,
+            if !moved {
+                "stalled"
+            } else if press {
+                "the load kept growing (pressing)"
+            } else {
+                "free"
+            }
+        );
+        Ok(if moved && !press { Lift::Free } else { Lift::Blocked })
     }
 
     // ───────────────────────── ranges ─────────────────────────
@@ -2227,6 +2427,16 @@ impl AnyPose<'_> {
     /// place (or sinks slowly onto its support) while the others fold; it gets another try in
     /// the next round.
     async fn stand_up(&mut self) -> CalResult<()> {
+        self.outward_is_friction = [false; JOINTS];
+        // (The rounds may raise the probe limit of the shoulder; the stops are searched with
+        // the normal one.)
+        let limit = self.limit[J2];
+        let result = self.stand_up_rounds().await;
+        self.limit[J2] = limit;
+        result
+    }
+
+    async fn stand_up_rounds(&mut self) -> CalResult<()> {
         if self.column_is_weak().await? {
             info!("Motor 2 is at its torque limit just holding the arm; folding the arm first");
         }
@@ -2238,7 +2448,26 @@ impl AnyPose<'_> {
                 self.wait_fresh(&[j]).await?;
                 let before = self.j[j].u;
                 let mut result = self.raise(j).await?;
-                info!("Stand up round {}: motor {} -> {:?}", round + 1, j + 1, result);
+                let wiggle = match self.last_wiggle[j] {
+                    Some((u, m)) => format!(
+                        "last wiggle at {}: {:+.0}{} / {:+.0}{}",
+                        u,
+                        m.l_plus,
+                        if m.plus_ok { "" } else { " (shut)" },
+                        m.l_minus,
+                        if m.minus_ok { "" } else { " (shut)" }
+                    ),
+                    None => "no wiggle".to_string(),
+                };
+                info!(
+                    "Stand up round {}: motor {} -> {:?} (moved {:+} steps to {}; {})",
+                    round + 1,
+                    j + 1,
+                    result,
+                    self.j[j].u - before,
+                    self.j[j].u,
+                    wiggle
+                );
                 if matches!(result, Raise::HolderWeak(_)) {
                     // A torque peak of a holding motor while this one moved: look again later.
                     result = Raise::Balanced;
@@ -2252,6 +2481,19 @@ impl AnyPose<'_> {
             }
             if settled {
                 break;
+            }
+            // The shoulder of a follower that did not get off its support: the others have
+            // folded what they could, so it tries the next round with more torque, up to what
+            // it holds the arm with anyway. (On a real follower the stretched arm needed more
+            // than the probe limit, and the folded arm 25-32 % of 38 %.)
+            let shoulder_down = matches!(last[J2], Raise::Weak | Raise::Stuck)
+                && (self.j[J2].u - shoulder_before).abs() < 80;
+            if !self.leader && shoulder_down {
+                let more = (self.limit[J2] * 1.35).min(self.hold[J2]);
+                if more > self.limit[J2] + 1e-6 {
+                    info!("Motor 2 did not lift the arm: torque limit {:.2} -> {:.2} for the next round", self.limit[J2], more);
+                    self.limit[J2] = more;
+                }
             }
             // After the normal number of rounds only a shoulder that is still creeping uphill
             // with all its torque (it wins, slowly) gets more rounds.
@@ -2924,6 +3166,98 @@ mod tests {
         let worst = errors.iter().fold(0.0f64, |a, e| a.max(e.abs()));
         println!("{} fits, worst {:.1} deg", errors.len(), worst);
         assert!(worst < 10.0);
+    }
+
+    /// Wiggles of a real follower (2026-12-07/08, loads after the leg towards + and towards -).
+    /// The first group was read with the arm lying stretched out on the table (start poses
+    /// S04 and S05, the two failed validation runs, and the first wiggle of motor 4 of other
+    /// runs that started with the hand on the table). Half of them were inside the friction
+    /// band, their mean was near zero, and the joint was called balanced.
+    #[test]
+    fn a_joint_that_lies_on_the_table_is_not_balanced() {
+        let lying = [
+            // motor 4, V-A-S04, V-A-S05, set A S04, S05 (hand on the table, shoulder at its stop)
+            (89.0, -77.0),
+            (84.0, -69.0),
+            (82.0, -76.0),
+            (78.0, -61.0),
+            // motor 3 in the same poses
+            (192.0, -49.0),
+            (180.0, -46.0),
+            (212.0, -50.0),
+            (200.0, -41.0),
+            // motor 4, first wiggle of S02, S03, S06, S08, T01, T04, T07, R01
+            (76.0, -88.0),
+            (100.0, -56.0),
+            (84.0, -121.0),
+            (132.0, -101.0),
+            (64.0, -129.0),
+            (65.0, -124.0),
+            (104.0, -80.0),
+            (105.0, -60.0),
+        ];
+        for (plus, minus) in lying {
+            assert!(
+                rests_on_support(plus, minus, FOLLOWER_FRICTION_BAND, FOLLOWER_OUTWARD),
+                "{} / {} must read as a support",
+                plus,
+                minus
+            );
+        }
+        // The old test alone (difference above the friction band) saw 3 of the 16, all of
+        // motor 3 and all within 22 of the band: a coin toss from run to run.
+        let old = lying.iter().filter(|(plus, minus)| plus - minus > FOLLOWER_FRICTION_BAND).count();
+        assert_eq!(old, 3);
+
+        let free = [
+            // upright and balanced (set A S04, second stand-up): one leg coasts to its goal
+            (30.0, 0.0),
+            (0.0, -49.0),
+            (0.0, -44.0),
+            (-24.0, 27.0),
+            (-16.0, -5.0),
+            (3.0, 36.0),
+            (-17.0, -69.0),
+            (-22.0, -5.0),
+            (34.0, 31.0),
+            (-19.0, -63.0),
+            (-31.0, 17.0),
+            (-54.0, -53.0),
+            // in free air with the weight on the motor: both legs show gravity
+            (-28.0, -136.0),
+            (-24.0, -190.0),
+            (-39.0, -146.0),
+            (-36.0, -147.0),
+        ];
+        for (plus, minus) in free {
+            assert!(
+                !rests_on_support(plus, minus, FOLLOWER_FRICTION_BAND, FOLLOWER_OUTWARD),
+                "{} / {} is a joint in free air",
+                plus,
+                minus
+            );
+        }
+    }
+
+    #[test]
+    fn a_push_that_keeps_growing_is_a_press() {
+        let travel = 284;
+        // Lifting a weight: the load is there after a few degrees and stays.
+        let lift: Vec<(i64, f64)> = (0..=travel).step_by(4).map(|x| (x, 140.0f64.min(20.0 + 2.0 * x as f64))).collect();
+        assert!(!push_was_a_press(&lift, travel));
+        // Pressing on the table through soft neighbours: 1.6 per step (as motor 4 of the real
+        // follower read), all the way. (Most presses stall first; this is the second net.)
+        let press: Vec<(i64, f64)> = (0..=travel).step_by(4).map(|x| (x, 40.0 + 1.6 * x as f64)).collect();
+        assert!(push_was_a_press(&press, travel));
+        // Leaving the balance point: gravity grows with the sine, friction is constant. Also
+        // for the shoulder with the whole arm on it and little friction.
+        for (friction, gravity) in [(50.0, 150.0), (20.0, 330.0)] {
+            let from_top: Vec<(i64, f64)> =
+                (0..=travel).step_by(4).map(|x| (x, friction + gravity * (x as f64 / TICKS_PER_RAD).sin())).collect();
+            assert!(!push_was_a_press(&from_top, travel));
+        }
+        // Too few samples say nothing.
+        assert!(!push_was_a_press(&[(0, 10.0), (280, 300.0)], travel));
     }
 
     /// The follower gripper of a real ElRobot (2026-12-07) measured 1568 steps between its

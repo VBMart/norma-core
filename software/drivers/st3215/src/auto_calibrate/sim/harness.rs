@@ -28,6 +28,10 @@ pub enum Start {
     /// its own stops. Nothing else supports it. (Every start is torque off: a run never
     /// starts with the motors holding the arm up.)
     RandomResting,
+    /// Stretched out flat, torque off: the shoulder rests on its forward stop, the hand on
+    /// the table, the upper arm bridges the two (start poses S04 and S05 of the real
+    /// follower, 2026-12-08: the stand-up reported "Balanced" and the arm stayed down).
+    LyingFlat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,6 +73,19 @@ pub struct Trial {
     /// at each stop. (Real follower, 2026-12-07: motor 2 +50, motor 4 +42, and motor 4 up to
     /// +89 when its stops were pressed harder.)
     pub longer_range: Option<(usize, f64)>,
+    /// Gearbox friction of every joint times this. The real follower holds 6-10 % duty at
+    /// rest after a move (2026-12-08), about 2.5 times what the model's 0.12 N*m gives; with
+    /// that much friction the wiggle of a joint that rests on the table reads like friction.
+    pub friction_factor: f64,
+    /// Servos as soft as the ones of the real follower (recorded 2026-12-08): full duty at
+    /// `FULL_DUTY_ERROR_REAL` steps of error, so a joint that presses on the table pushes
+    /// its neighbours aside instead of stalling, and its load reads like friction.
+    pub real_servos: bool,
+    /// Stall torque of motor 2 as a fraction of the profile's. The real follower held the
+    /// stretched arm level with 31 % duty where the model says 14 %: its shoulder cannot
+    /// lift the stretched arm with the probe limit (38 %), only the folded one. 0.55 gives
+    /// that in the simulator (and is too weak for other poses: use it for that case only).
+    pub shoulder_strength: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -100,7 +117,21 @@ pub struct Outcome {
     pub estimate_fitted: bool,
     /// The whole error message of a failed run.
     pub error: Option<String>,
+    /// The true state of the arm when the first stand-up step ended (`None`: it never ended).
+    pub stood: Option<super::world::Stood>,
 }
+
+impl Outcome {
+    /// The first stand-up step ended with the arm still down: the wrist lower than
+    /// `STANDING_WRIST_HEIGHT` above the table.
+    pub fn stayed_down(&self) -> bool {
+        self.stood.is_some_and(|s| s.wrist_height < STANDING_WRIST_HEIGHT)
+    }
+}
+
+/// After a stand-up the wrist is at least this high above the table (m). The shoulder axis is
+/// at 0.09 m; an arm that lies stretched out has its wrist at 0.03-0.06 m.
+pub const STANDING_WRIST_HEIGHT: f64 = 0.12;
 
 fn circular_diff(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(TICKS_PER_REV);
@@ -128,6 +159,13 @@ fn random_valid_pose(model: &ArmModel, rng: &mut Rng) -> [f64; JOINTS] {
     }
 }
 
+/// See `Start::LyingFlat`. The angles are the calibrated positions of pose S04.
+pub fn lying_flat_pose(model: &ArmModel) -> [f64; JOINTS] {
+    let mid = |j: usize| 0.5 * (model.joints[j].lower + model.joints[j].upper);
+    let at = |j: usize, position: f64| mid(j) + (position - 2048.0) / TICKS_PER_RAD;
+    [at(0, 2083.0), model.joints[1].upper - 0.03, at(2, 1763.0), at(3, 1357.0), at(4, 1316.0), at(5, 1919.0), at(6, 2208.0), mid(7)]
+}
+
 pub fn build_world(trial: &Trial) -> World {
     let mut rng = Rng(trial.seed ^ 0xA5A5_5A5A_1234_5678);
     let mut profile = supply_profiles()[trial.profile].clone();
@@ -137,8 +175,19 @@ pub fn build_world(trial: &Trial) -> World {
 
     world.q = match trial.start {
         Start::RestPose => rest_pose(&world.model),
+        Start::LyingFlat => lying_flat_pose(&world.model),
         _ => random_valid_pose(&world.model, &mut rng),
     };
+    // (Both numbers were measured on a follower and say nothing about a leader.)
+    if world.profile.variant == ArmVariant::Follower {
+        if trial.real_servos {
+            world.full_duty_error = super::world::FULL_DUTY_ERROR_REAL;
+        }
+        world.strength[1] = trial.shoulder_strength;
+    }
+    for f in world.friction.iter_mut() {
+        *f *= trial.friction_factor;
+    }
     if let Some((j, steps)) = trial.longer_range {
         // Only the simulated arm: the run keeps the model it was built with. (The horn
         // position belongs to the lower stop, so it moves with it.)
@@ -310,6 +359,7 @@ fn run_trial_inner(trial: &Trial, record: Option<f64>) -> (Outcome, Option<Recor
             max_stop_torque: world.metrics.max_stop_torque,
             offset_writes: world.servos.iter().map(|s| s.offset_writes).sum(),
             max_p_with_torque: world.metrics.max_p_with_torque,
+            stood: world.metrics.stood,
             raised_after_fail,
             raised_without_load,
             ..Default::default()
@@ -446,8 +496,9 @@ pub fn report(title: &str, trials: &[Trial], outcomes: &[Outcome]) -> String {
     }
     let mut s = format!("\n=== {} ===\n", title);
     s.push_str(&format!(
-        "{:<8} {:<19} {:<13} {:>6} {:>6} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>6} {:>6}\n",
-        "algo", "supply", "start", "trials", "pass%", "early", "falls", "t_med", "t_max", "err_max", "F_max", "stopNm", "ofs_wr"
+        "{:<8} {:<19} {:<13} {:>6} {:>6} {:>5} {:>5} {:>7} {:>7} {:>7} {:>7} {:>6} {:>6} {:>6} {:>6} {:>5}\n",
+        "algo", "supply", "start", "trials", "pass%", "early", "falls", "t_med", "t_max", "err_max", "F_max", "stopNm", "ofs_wr",
+        "su_med", "su_max", "down"
     ));
     for ((algo, profile, start), outs) in &groups {
         let n = outs.len();
@@ -460,8 +511,11 @@ pub fn report(title: &str, trials: &[Trial], outcomes: &[Outcome]) -> String {
         let f_max = outs.iter().map(|o| o.max_table_force.max(o.max_self_force)).fold(0.0, f64::max);
         let stop_max = outs.iter().map(|o| o.max_stop_torque).fold(0.0, f64::max);
         let mut writes: Vec<f64> = outs.iter().map(|o| o.offset_writes as f64).collect();
+        let mut stand_ups: Vec<f64> = outs.iter().filter_map(|o| o.stood.map(|s| s.seconds)).collect();
+        let stand_up_max = stand_ups.iter().cloned().fold(0.0, f64::max);
+        let down = outs.iter().filter(|o| o.stayed_down()).count();
         s.push_str(&format!(
-            "{:<8} {:<19} {:<13} {:>6} {:>6.1} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.1} {:>7.1} {:>6.2} {:>6.0}\n",
+            "{:<8} {:<19} {:<13} {:>6} {:>6.1} {:>5} {:>5} {:>7.0} {:>7.0} {:>7.1} {:>7.1} {:>6.2} {:>6.0} {:>6.0} {:>6.0} {:>5}\n",
             format!("{:?}", algo),
             profiles[*profile].name,
             format!("{:?}", start),
@@ -475,6 +529,9 @@ pub fn report(title: &str, trials: &[Trial], outcomes: &[Outcome]) -> String {
             f_max,
             stop_max,
             median(&mut writes),
+            median(&mut stand_ups),
+            stand_up_max,
+            down,
         ));
         let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
         for o in outs {
@@ -494,7 +551,9 @@ pub fn report(title: &str, trials: &[Trial], outcomes: &[Outcome]) -> String {
          with a fall; t_* = run time in virtual seconds;\n\
          err_max = worst arc end error in encoder steps (over runs that sent a result); F_max = worst\n\
          table/self contact force in N; stopNm = worst torque pressed into a hard stop; ofs_wr = median\n\
-         number of EEPROM Offset writes per run (all 8 motors, without the final freeze).\n",
+         number of EEPROM Offset writes per run (all 8 motors, without the final freeze); su_* = time\n\
+         of the first stand-up step (s); down = runs whose first stand-up ended with the arm still\n\
+         lying (wrist lower than 0.12 m above the table).\n",
     );
     s
 }
