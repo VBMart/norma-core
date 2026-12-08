@@ -127,10 +127,18 @@ const SPAN_TOLERANCE: f64 = 80.0;
 /// and the open end of the jaw gear. A real follower gripper measured 132 steps more than
 /// the URDF span and works normally.
 const GRIPPER_SPAN_TOLERANCE: f64 = 200.0;
+/// The wrist pitch stops are looked at a second time (see `recheck_wrist_pitch`) only when
+/// the first range came out more than this many steps (2.6 deg) short of the model's.
+const RECHECK_SHORT: i64 = 30;
 /// Positions stay this far inside the 0..4095 window of the servo. A servo that holds a
 /// position right at the edge and sags across it sees an error of a full turn and runs off
 /// with all its torque, so the motors that carry weight get a wide margin.
 const FRAME_MARGIN: i64 = 40;
+/// An Offset write that the servo did not take is sent again, this many times in all. It
+/// counts as not taken when the Offset is not there after this many fresh reads of the motor
+/// (about 25 ms each).
+const OFFSET_WRITE_TRIES: u32 = 3;
+const OFFSET_READS: u32 = 4;
 const FRAME_MARGIN_LOADED: i64 = 150;
 /// The goal runs this many steps ahead of the present position during a sweep, so a motor that
 /// hits something pushes with the torque limit only and stops pushing at once when told.
@@ -201,7 +209,7 @@ const PLAN_CLEARANCE: f64 = 0.012;
 /// in each direction, over this range of forearm directions (rad), when gravity shows this
 /// many times above the scatter of the samples, and when the fit puts its own error below
 /// `PLUMB_MAX_ERROR` (rad). A fit that leans more than `PLUMB_MAX_LEAN` (rad) away from where
-/// `forearm_up` balanced the forearm is not believed either.
+/// the forearm was balanced before is used all the same, with a warning in the log.
 ///
 /// The numbers come from 20 recorded runs of a real follower (2026-12-07). With all samples
 /// of a run (155-1024, at least 44 each way, over 43-178 deg) gravity was 2.5-8.9 times the
@@ -1166,6 +1174,50 @@ impl AnyPose<'_> {
         }
         info!("Motor {}: offset {} -> {}", id, self.j[j].offset, offset);
         let was_on = self.j[j].torque_on;
+        // The goal in encoder steps: the same in every frame.
+        let goal_raw = self.j[j].goal + self.j[j].offset;
+        // One lost packet must not end the run, and must not send the motor off. On a real
+        // follower (2026-12-08) the servo did not answer this write once, after 173 s of a
+        // run. The goal had been re-labelled for the new Offset all the same: motor 5 ran
+        // 1000 steps the wrong way into its stop and pushed there with its torque limit until
+        // the run gave up 3 s later. So the Offset is read back right after the write; when
+        // it is not there, the goal is put back for the frame the servo is really in, and
+        // the write (the same every time) is sent again.
+        for attempt in 1..=OFFSET_WRITE_TRIES {
+            let sent = self.send_offset(j, offset, goal_raw, was_on).await;
+            let mut taken = false;
+            for _ in 0..OFFSET_READS {
+                self.wait_fresh(&[j]).await?;
+                if self.j[j].offset == offset {
+                    taken = true;
+                    break;
+                }
+            }
+            if was_on && (!taken || sent.is_err()) {
+                let goal = (goal_raw - self.j[j].offset).rem_euclid(4096);
+                self.cal
+                    .send_write(id, RamRegister::GoalPosition.address(), (goal as u16).to_le_bytes().to_vec())
+                    .await?;
+                self.cal.send_write(id, RamRegister::TorqueEnable.address(), vec![1]).await?;
+            }
+            if taken {
+                if sent.is_err() {
+                    let _ = self.cal.lock_eeprom(id).await;
+                }
+                self.offset_writes += 1;
+                return Ok(());
+            }
+            match &sent {
+                Err(e) => log::warn!("Motor {}: offset write failed on the bus ({}), try {}/{}", id, e, attempt, OFFSET_WRITE_TRIES),
+                Ok(()) => log::warn!("Motor {}: offset write was not accepted, try {}/{}", id, attempt, OFFSET_WRITE_TRIES),
+            }
+        }
+        Err(format!("Motor {}: offset write was not accepted ({} tries)", id, OFFSET_WRITE_TRIES).into())
+    }
+
+    /// One try of the Offset write of `rewrite_offset`.
+    async fn send_offset(&mut self, j: usize, offset: i64, goal_raw: i64, was_on: bool) -> CalResult<()> {
+        let id = j as u8 + 1;
         self.cal.unlock_eeprom(id).await?;
         self.cal
             .send_reg_write(id, EepromRegister::Offset.address(), (offset as i16).to_le_bytes().to_vec())
@@ -1175,28 +1227,23 @@ impl AnyPose<'_> {
         if was_on {
             self.cal.send_write(id, RamRegister::TorqueEnable.address(), vec![0]).await?;
         }
-        self.cal.send_action(id).await?;
+        #[cfg(test)]
+        let lost = test_probe::lose_offset_write();
+        #[cfg(not(test))]
+        let lost = false;
+        if !lost {
+            self.cal.send_action(id).await?;
+        }
         if was_on {
             // Same goal as before, re-labelled for the new offset: a motor that holds a load
             // keeps its position error and does not sag.
-            let goal = (self.j[j].goal + self.j[j].offset - offset).rem_euclid(4096);
+            let goal = (goal_raw - offset).rem_euclid(4096);
             self.cal
                 .send_write(id, RamRegister::GoalPosition.address(), (goal as u16).to_le_bytes().to_vec())
                 .await?;
             self.cal.send_write(id, RamRegister::TorqueEnable.address(), vec![1]).await?;
         }
-        self.cal.lock_eeprom(id).await?;
-        self.offset_writes += 1;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            self.wait_fresh(&[j]).await?;
-            if self.j[j].offset == offset {
-                return Ok(());
-            }
-            if Instant::now() > deadline {
-                return Err(format!("Motor {}: offset write was not accepted", id).into());
-            }
-        }
+        self.cal.lock_eeprom(id).await
     }
 
     // ───────────────────────── motion ─────────────────────────
@@ -2689,6 +2736,14 @@ impl AnyPose<'_> {
         let (Some(lo), Some(hi)) = (self.j[J6].u_min, self.j[J6].u_max) else {
             return Ok(());
         };
+        // An obstacle can only shorten the range. A range that is (nearly) as long as the
+        // model's has lost nothing worth 11 s of a second look. (A real follower measured
+        // 2038-2042 steps for 2048 in 66 runs, and the second look never moved a stop.)
+        let longest = expected_spans(J6).iter().cloned().fold(0.0, f64::max) as i64;
+        if hi - lo >= longest - RECHECK_SHORT {
+            return Ok(());
+        }
+        info!("Motor 6: range {} is short of {}; looking at its stops again in the upright pose", hi - lo, longest);
         let reach = 2 * SPAN_TOLERANCE as i64;
         for (dir, expected) in [(-1, lo), (1, hi)] {
             self.wait_fresh(&[J6]).await?;
@@ -2751,6 +2806,45 @@ impl AnyPose<'_> {
             }
         }
         Err("Motor 4: cannot bring the forearm up".into())
+    }
+
+    /// Forearm up for step 8, by the plumb line when the moves of motor 4 so far give one.
+    ///
+    /// `forearm_up` balances the forearm by wiggles, and those place "up" within 15-20 deg at
+    /// best (see `plumb_fit`). On a real follower (2026-12-08, start pose S07) they walked
+    /// motor 4 from 15 deg off upright past upright into the stop it had just found, 36 deg
+    /// further; "upright is behind this stop" then turned motor 3 and the shoulder to make
+    /// room, twice, and the shoulder ended 75 deg back with the forearm 121 deg off upright.
+    /// The plumb line had it right within 3 deg all along.
+    async fn forearm_up_by_plumb(&mut self) -> CalResult<()> {
+        if let Ok(fit) = plumb_fit(&self.plumb) {
+            self.wait_fresh(&[J4]).await?;
+            let u4 = self.j[J4].u;
+            let way = (self.dir(J4) * (fit.up - self.forearm_turn()) * TICKS_PER_RAD).round() as i64;
+            // Not into a stop: 15 deg of room to the known one, and to where the other must be.
+            let room = (deg(15.0) * TICKS_PER_RAD) as i64;
+            let span = self.model.span_ticks(J4) as i64;
+            let reachable = match (self.j[J4].u_min, self.j[J4].u_max) {
+                (Some(a), Some(b)) => (a + room..=b - room).contains(&(u4 + way)),
+                (Some(a), None) => (a + room..=a + span - room).contains(&(u4 + way)),
+                (None, Some(b)) => (b - span + room..=b - room).contains(&(u4 + way)),
+                (None, None) => false,
+            };
+            if reachable && way.abs() <= (deg(60.0) * TICKS_PER_RAD) as i64 {
+                info!(
+                    "Motor 4: forearm up by the plumb line ({} samples, error {:.1} deg): {:+} steps",
+                    fit.samples,
+                    fit.error.to_degrees(),
+                    way
+                );
+                if self.move_rebalanced(J4, u4 + way).await? {
+                    return Ok(());
+                }
+            } else {
+                info!("Motor 4: the plumb line puts upright {:+} steps away, out of reach; balancing by wiggles", way);
+            }
+        }
+        self.forearm_up().await
     }
 
     /// Moves one motor to a position in the phase where the pitch angles are not known yet.
@@ -2820,7 +2914,7 @@ impl AnyPose<'_> {
     /// comes from the load of motor 4 during all its moves since step 7 began (`plumb_fit`);
     /// "the forearm stands upright after `forearm_up`" is only the fallback.
     async fn first_stop_of_motor3(&mut self) -> CalResult<()> {
-        self.forearm_up().await?;
+        self.forearm_up_by_plumb().await?;
         let (lo4, hi4) = self.range(J4).ok_or("motor 4 range not known")?;
         self.ensure_frame(J4, lo4, hi4).await?;
         self.wait_fresh(&[J2, J3, J4]).await?;
@@ -2858,14 +2952,20 @@ impl AnyPose<'_> {
                 q3.to_degrees(),
                 q4.to_degrees()
             );
-            let fit = plumb_fit(&samples).and_then(|fit| {
-                // `forearm_up` is rough, but not that rough.
+            let fit = plumb_fit(&samples);
+            if let Ok(fit) = &fit {
+                // The fit has passed its own checks; the wiggles of `forearm_up` have none.
+                // When the two disagree this much the fit is used all the same: in the one
+                // real run where they did (2026-12-08, S07, 121 deg apart), the fit was right
+                // within 3 deg and the run failed on the estimate made without it.
                 let lean = turn_0 - fit.up;
                 if lean.abs() > PLUMB_MAX_LEAN {
-                    return Err(format!("it puts the balanced forearm {:.0} deg off upright", lean.to_degrees()));
+                    log::warn!(
+                        "The plumb line puts the forearm {:.0} deg off where it was balanced by wiggles; the plumb line is used",
+                        lean.to_degrees()
+                    );
                 }
-                Ok(fit)
-            });
+            }
             let q2 = match &fit {
                 Ok(fit) => {
                     info!(
@@ -3015,9 +3115,17 @@ pub(super) mod test_probe {
     }
 
     thread_local! {
+        /// The next so many Offset writes are lost on the bus (the Action packet is not sent).
+        pub static LOSE_OFFSET_WRITES: Cell<u32> = const { Cell::new(0) };
         /// Added to the estimate (rad).
         pub static BIAS: Cell<f64> = const { Cell::new(0.0) };
         pub static ESTIMATE: Cell<Option<Estimate>> = const { Cell::new(None) };
+    }
+
+    pub fn lose_offset_write() -> bool {
+        let left = LOSE_OFFSET_WRITES.get();
+        LOSE_OFFSET_WRITES.set(left.saturating_sub(1));
+        left > 0
     }
 
     pub fn estimate(raw: i64, q2: f64, upright: f64, fitted: bool) -> f64 {
