@@ -90,7 +90,7 @@ use super::bus::CalibrationBus;
 use super::calibrator::ST3215Calibrator;
 use super::elrobot_model::{expected_spans, ArmModel, ArmVariant, BalanceTable, HUB_POSE, JOINTS, PITCH, TICKS_PER_RAD};
 use crate::presets::ELROBOT_PID;
-use crate::protocol::{EepromRegister, RamRegister};
+use crate::protocol::{EepromRegister, RamRegister, ST3215Request};
 use crate::st3215_proto::InferenceState;
 use crate::state::ST3215BusCommunicator;
 use log::info;
@@ -258,6 +258,33 @@ const LEADER_OUTWARD: f64 = 75.0;
 /// the play and the give of the neighbours), and further than it can press into the table
 /// with its probe torque limit.
 const LIFT_OFF: f64 = 25.0;
+
+/// The RegWrite packet that sets motor `id`'s EEPROM Offset to `offset`.
+fn offset_packet(id: u8, offset: i64) -> ST3215Request {
+    ST3215Request::RegWrite {
+        motor: id,
+        address: EepromRegister::Offset.address(),
+        data: bytes::Bytes::from((offset as i16).to_le_bytes().to_vec()),
+    }
+}
+
+/// The Offset that makes raw position `raw` of motor `id` read `displayed` (or one or two
+/// steps off it). Never -2048 (out of the register's range), and never a value whose write
+/// packet contains 0xFF 0xFF after the header, such as -1: the servo may not answer it (see
+/// `ST3215Request::repeats_header`). One step off the wanted position is harmless.
+fn pick_offset(id: u8, raw: i64, displayed: i64) -> i64 {
+    let wrap = |o: i64| if o > 2047 { o - 4096 } else if o < -2048 { o + 4096 } else { o };
+    let mut d = displayed.clamp(0, 4095);
+    let mut offset = wrap(raw - d);
+    for _ in 0..4 {
+        if offset != -2048 && !offset_packet(id, offset).repeats_header() {
+            break;
+        }
+        d = if d < 4095 { d + 1 } else { d - 1 };
+        offset = wrap(raw - d);
+    }
+    offset
+}
 
 fn deg(d: f64) -> f64 {
     d.to_radians()
@@ -1112,14 +1139,7 @@ impl AnyPose<'_> {
     /// Changes the EEPROM Offset so that the present position reads `new_displayed`.
     async fn rewrite_offset(&mut self, j: usize, new_displayed: i64) -> CalResult<()> {
         let id = j as u8 + 1;
-        let raw = self.j[j].raw;
-        let mut d = new_displayed.clamp(0, 4095);
-        let wrap = |o: i64| if o > 2047 { o - 4096 } else if o < -2048 { o + 4096 } else { o };
-        let mut offset = wrap(raw - d);
-        if offset == -2048 {
-            d += 1;
-            offset = wrap(raw - d);
-        }
+        let offset = pick_offset(id, self.j[j].raw, new_displayed);
         if offset == self.j[j].offset {
             return Ok(());
         }
@@ -2962,6 +2982,25 @@ pub(super) mod test_probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offset_write_never_repeats_the_packet_header() {
+        // -1 is written as FF FF: the packet the real arm did not answer.
+        assert!(offset_packet(5, -1).repeats_header());
+        for id in 1..=8u8 {
+            for raw in 0..4096 {
+                for displayed in [0, 1, 2047, 2048, 4094, 4095, raw, (raw + 1) % 4096] {
+                    let o = pick_offset(id, raw, displayed);
+                    assert!((-2047..=2047).contains(&o), "id {id} raw {raw} -> {o}");
+                    assert!(!offset_packet(id, o).repeats_header(), "id {id} raw {raw} -> {o}");
+                    // Within two steps of the position asked for.
+                    let got = (raw - o).rem_euclid(4096);
+                    let off = ((got - displayed.clamp(0, 4095)) + 2048).rem_euclid(4096) - 2048;
+                    assert!(off.abs() <= 2, "id {id} raw {raw} displayed {displayed}: {got}");
+                }
+            }
+        }
+    }
 
     fn window(samples: &[(i64, i64)]) -> VecDeque<(Instant, i64, i64)> {
         let t = Instant::now();
