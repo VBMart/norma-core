@@ -26,6 +26,9 @@ fn trial(seed: u64, profile: usize, start: Start, algo: Algo) -> Trial {
         failed_read: None,
         estimate_bias_deg: 0.0,
         longer_range: None,
+        friction_factor: env_num("SIM_FRICTION_PCT", 100) as f64 / 100.0,
+        real_servos: env_num("SIM_REAL_SERVOS", 0) == 1,
+        shoulder_strength: env_num("SIM_SHOULDER_PCT", 100) as f64 / 100.0,
     }
 }
 
@@ -354,6 +357,52 @@ fn elrobot_sim_any_pose_reports_a_stop_past_the_expected_place_as_a_longer_range
     }
 }
 
+/// The arm stretched out flat on the table, the shoulder on its forward stop (start poses S04
+/// and S05 of the real follower). With servos as soft as the real ones the wiggle of a joint
+/// that lies on the table reads like friction; the stand-up used to call the arm balanced
+/// where it lay, and the wrist was then swept into the table. With a shoulder that cannot
+/// lift the stretched arm with its probe limit (as on the real arm) nothing got it up.
+#[test]
+fn elrobot_sim_any_pose_stands_up_from_lying_flat() {
+    for (seed, friction) in [(1, 1.0), (2, 1.0), (3, 1.7), (5, 1.7)] {
+        let mut t = trial(seed, FOLLOWER, Start::LyingFlat, Algo::AnyPose);
+        t.real_servos = true;
+        t.shoulder_strength = 0.55;
+        t.friction_factor = friction;
+        // The start really is the arm lying down.
+        let w = build_world(&t);
+        let frames = w.model.fk(&w.q);
+        assert!(frames.origin[6][2] < 0.08, "wrist {:.3} m above the table at the start", frames.origin[6][2]);
+        let o = assert_pass(t);
+        let stood = o.stood.expect("the stand-up step ended");
+        assert!(!o.stayed_down(), "seed {}: wrist {:.3} m above the table after the stand-up", seed, stood.wrist_height);
+    }
+    // The same on the model as it was (stiff servos, strong shoulder).
+    let o = assert_pass(trial(1, FOLLOWER, Start::LyingFlat, Algo::AnyPose));
+    assert!(!o.stayed_down());
+}
+
+/// A stand-up never ends with the arm still down and the run going on: it gets the arm up or
+/// ends with its own error. (Soft servos, more gearbox friction than the model has.)
+#[test]
+fn elrobot_sim_any_pose_stand_up_is_never_called_done_lying_down() {
+    let trials: Vec<Trial> = (1..=8)
+        .flat_map(|seed| {
+            [1.0, 1.7, 2.5].map(|friction| {
+                let mut t = trial(seed, FOLLOWER, Start::LyingFlat, Algo::AnyPose);
+                t.real_servos = true;
+                t.shoulder_strength = 0.55;
+                t.friction_factor = friction;
+                t
+            })
+        })
+        .collect();
+    for (t, o) in trials.iter().zip(run_trials(&trials)) {
+        assert!(!o.stayed_down(), "seed {} friction {}: {:?} {:?}", t.seed, t.friction_factor, o.stood, o.reasons);
+        assert!(!o.fell, "seed {} friction {}: {:?}", t.seed, t.friction_factor, o.reasons);
+    }
+}
+
 #[test]
 fn elrobot_sim_old_script_runs_in_the_simulator() {
     // The old fixed script from its own folded pose: it must run to the end and send arcs.
@@ -374,7 +423,7 @@ fn elrobot_sim_old_script_runs_in_the_simulator() {
 #[ignore]
 fn elrobot_sim_single() {
     init_log();
-    let start = [Start::RestPose, Start::RandomResting][env_num("SIM_START", 1).min(1) as usize];
+    let start = [Start::RestPose, Start::RandomResting, Start::LyingFlat][env_num("SIM_START", 1).min(2) as usize];
     let algo = if env_num("SIM_ALGO", 1) == 0 { Algo::Old } else { Algo::AnyPose };
     let mut t = trial(env_num("SIM_SEED", 1), env_num("SIM_PROFILE", 0) as usize, start, algo);
     t.pessimistic_offset = env_num("SIM_PESSIMISTIC", 0) == 1;
@@ -484,6 +533,54 @@ fn elrobot_sim_record() {
             "{}: pass={} {:.0} s, {} frames, worst error {:.1} steps, {:?}",
             path, o.pass, o.time_s, fr.len(), o.max_error_ticks, o.reasons
         );
+    }
+}
+
+/// The arm stretched out flat on the table (`Start::LyingFlat`) over servo stiffness, gearbox
+/// friction and seeds: did the first stand-up get it up, and did the run pass?
+/// `cargo test -p st3215 --release elrobot_sim_lying_flat_grid -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn elrobot_sim_lying_flat_grid() {
+    init_log();
+    let seeds = env_num("SIM_TRIALS", 10);
+    println!("servos friction profile | runs pass down | stand-up s (med max) | run s (med) | failures");
+    for profile in [FOLLOWER, LEADER_7V_191, LEADER_7V_147] {
+        // (The servo numbers of the real follower say nothing about a leader.)
+        for real in if profile == FOLLOWER { vec![false, true] } else { vec![false] } {
+            for friction in [1.0, 1.7, 2.5] {
+                let trials: Vec<Trial> = (1..=seeds)
+                    .map(|seed| {
+                        let mut t = trial(seed, profile, Start::LyingFlat, Algo::AnyPose);
+                        t.real_servos = real;
+                        t.shoulder_strength = if real { 0.55 } else { 1.0 };
+                        t.friction_factor = friction;
+                        t
+                    })
+                    .collect();
+                let outs = run_trials(&trials);
+                let mut su: Vec<f64> = outs.iter().filter_map(|o| o.stood.map(|s| s.seconds)).collect();
+                su.sort_by(f64::total_cmp);
+                let mut times: Vec<f64> = outs.iter().map(|o| o.time_s).collect();
+                times.sort_by(f64::total_cmp);
+                let mut reasons: Vec<String> = outs.iter().flat_map(|o| o.reasons.clone()).collect();
+                reasons.sort();
+                reasons.dedup();
+                println!(
+                    "{:<6} {:>4.1} {:<18} | {:>3} {:>3} {:>3} | {:>4.0} {:>4.0} | {:>4.0} | {:?}",
+                    if real { "real" } else { "stiff" },
+                    friction,
+                    supply_profiles()[profile].name,
+                    outs.len(),
+                    outs.iter().filter(|o| o.pass).count(),
+                    outs.iter().filter(|o| o.stayed_down()).count(),
+                    su.get(su.len() / 2).copied().unwrap_or(0.0),
+                    su.last().copied().unwrap_or(0.0),
+                    times[times.len() / 2],
+                    reasons
+                );
+            }
+        }
     }
 }
 

@@ -180,7 +180,7 @@ impl Check {
         let mut backlash_half = [0.0; JOINTS];
         let mut link_friction = [if cfg.friction { LINK_FRICTION } else { 0.0 }; JOINTS];
         for i in 0..JOINTS {
-            stall[i] *= spread(0.93, 1.07, 1.0);
+            stall[i] *= spread(0.93, 1.07, 1.0) * world.strength[i];
             no_load[i] *= spread(0.95, 1.05, 1.0);
             let k = spread(0.7, 1.3, 1.0);
             if cfg.elasticity {
