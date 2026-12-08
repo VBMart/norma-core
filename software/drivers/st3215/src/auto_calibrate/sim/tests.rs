@@ -321,6 +321,27 @@ fn elrobot_sim_any_pose_gives_up_when_the_back_stop_is_nowhere_near() {
 }
 
 #[test]
+fn elrobot_sim_any_pose_sends_a_lost_offset_write_again() {
+    // Real follower, 2026-12-08 (run U-P14): the servo did not answer one Offset write. The
+    // goal had been re-labelled for the new Offset all the same, motor 5 ran 1000 steps the
+    // wrong way into its stop, and the run ended with "offset write was not accepted".
+    use crate::auto_calibrate::elrobot_any_pose::test_probe::LOSE_OFFSET_WRITES;
+    for lost in [1, 2] {
+        LOSE_OFFSET_WRITES.set(lost);
+        let o = run_trial(&trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose));
+        assert_eq!(LOSE_OFFSET_WRITES.get(), 0, "the run made no offset write");
+        assert!(o.pass, "{} lost: {:?} {:?}", lost, o.reasons, o.error);
+    }
+    // Lost every time: a clean error, nothing falls, no motor is left running to a goal in
+    // the wrong frame.
+    LOSE_OFFSET_WRITES.set(3);
+    let o = run_trial(&trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose));
+    LOSE_OFFSET_WRITES.set(0);
+    assert!(!o.pass && !o.fell, "{:?}", o.reasons);
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("offset write was not accepted")), "{:?}", o.error);
+}
+
+#[test]
 fn elrobot_sim_any_pose_accepts_ranges_like_the_real_follower() {
     // Ranges of a real follower (median of 10 runs, 2026-12-07) are a little longer than the
     // URDF spans: motor 2 +50 steps, motor 4 +42. Both are inside the tolerance.
