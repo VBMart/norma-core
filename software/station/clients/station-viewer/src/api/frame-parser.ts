@@ -1,5 +1,5 @@
 import Long from 'long';
-import { airgradient_open_air_o_1pst, arduino_nicla_sense_env, dmesg, hikmicro, ina226, yahboom_dogzilla_lite, drivers, inference, motors_mirroring, normvla, pwm_output, wifi_lamp, st3215, sysinfo, usbvideo, vesc_trampa, victron_smartsolar_mppt, arduino_nicla_sense_me } from '@/api/proto.js';
+import { airgradient_open_air_o_1pst, arduino_nicla_sense_env, dmesg, hikmicro, ina226, yahboom_dogzilla_lite, drivers, inference, motors_mirroring, normvla, pwm_output, home_lights, wifi_lamp, st3215, sysinfo, usbvideo, vesc_trampa, victron_smartsolar_mppt, arduino_nicla_sense_me } from '@/api/proto.js';
 import { ErrEntryNotFound, NormFsClient, type StreamEntry } from "./normfs.js";
 import { getGlobalTimeAdjustmentNs, isTimeSyncActive } from '@/api/time-sync.js';
 import { decodeUsbVideoPicture } from '@/usbvideo/vp8-frames.js';
@@ -31,6 +31,8 @@ export interface Frame {
   vescTrampaTx?: FrameEntry<vesc_trampa.ITxEnvelope>;
   pwmOutputRx?: FrameEntry<pwm_output.IRxEnvelope>;
   pwmOutputTx?: FrameEntry<pwm_output.ITxEnvelope>;
+  homeLightsRx?: FrameEntry<home_lights.IRxEnvelope>;
+  homeLightsTx?: FrameEntry<home_lights.ITxEnvelope>;
   /** One entry per lamp: each lamp has its own RX queue. */
   wifiLampRx?: FrameEntry<wifi_lamp.IRxEnvelope>[];
   wifiLampTx?: FrameEntry<wifi_lamp.ITxEnvelope>;
@@ -64,7 +66,7 @@ export interface Frame {
 }
 
 // Find entry in previous frame with matching queue and pointer
-type DecodedEntry = st3215.IInferenceState | st3215.ITxEnvelope | usbvideo.IRxEnvelope | usbvideo.ITxEnvelope | hikmicro.IRxEnvelope | motors_mirroring.IRxEnvelope | sysinfo.IEnvelope | arduino_nicla_sense_env.IRxEnvelope | ina226.IRxEnvelope | airgradient_open_air_o_1pst.IRxEnvelope | victron_smartsolar_mppt.IRxEnvelope | dmesg.IRxEnvelope | yahboom_dogzilla_lite.IInferenceState | normvla.IFrame | vesc_trampa.IInferenceState | vesc_trampa.IRxEnvelope | vesc_trampa.ITxEnvelope | pwm_output.IRxEnvelope | pwm_output.ITxEnvelope | wifi_lamp.IRxEnvelope | wifi_lamp.ITxEnvelope | arduino_nicla_sense_me.IRxEnvelope | null;
+type DecodedEntry = st3215.IInferenceState | st3215.ITxEnvelope | usbvideo.IRxEnvelope | usbvideo.ITxEnvelope | hikmicro.IRxEnvelope | motors_mirroring.IRxEnvelope | sysinfo.IEnvelope | arduino_nicla_sense_env.IRxEnvelope | ina226.IRxEnvelope | airgradient_open_air_o_1pst.IRxEnvelope | victron_smartsolar_mppt.IRxEnvelope | dmesg.IRxEnvelope | yahboom_dogzilla_lite.IInferenceState | normvla.IFrame | vesc_trampa.IInferenceState | vesc_trampa.IRxEnvelope | vesc_trampa.ITxEnvelope | pwm_output.IRxEnvelope | pwm_output.ITxEnvelope | home_lights.IRxEnvelope | home_lights.ITxEnvelope | wifi_lamp.IRxEnvelope | wifi_lamp.ITxEnvelope | arduino_nicla_sense_me.IRxEnvelope | null;
 
 interface ParseFrameOptions {
   queueAllowlist?: ReadonlySet<string> | null;
@@ -152,6 +154,20 @@ function findPreviousEntry(
     const prevPtr = previousFrame.pwmOutputTx.ptr;
     if (prevPtr.length === ptr.length && prevPtr.every((b, i) => b === ptr[i])) {
       return { decoded: previousFrame.pwmOutputTx.data, rawData: previousFrame.pwmOutputTx.rawData ?? null };
+    }
+  }
+  // Check homeLightsRx
+  if (previousFrame.homeLightsRx?.queueId === queue) {
+    const prevPtr = previousFrame.homeLightsRx.ptr;
+    if (prevPtr.length === ptr.length && prevPtr.every((b, i) => b === ptr[i])) {
+      return { decoded: previousFrame.homeLightsRx.data, rawData: previousFrame.homeLightsRx.rawData ?? null };
+    }
+  }
+  // Check homeLightsTx
+  if (previousFrame.homeLightsTx?.queueId === queue) {
+    const prevPtr = previousFrame.homeLightsTx.ptr;
+    if (prevPtr.length === ptr.length && prevPtr.every((b, i) => b === ptr[i])) {
+      return { decoded: previousFrame.homeLightsTx.data, rawData: previousFrame.homeLightsTx.rawData ?? null };
     }
   }
   // Check wifiLampRx
@@ -574,6 +590,20 @@ export async function parseFrame(
                 console.error("Failed to decode pwm_output.TxEnvelope:", error);
               }
               break;
+            case drivers.QueueDataType.QDT_HOME_LIGHTS_RX:
+              try {
+                decoded = home_lights.RxEnvelope.decode(streamEntry.data);
+              } catch (error) {
+                console.error("Failed to decode home_lights.RxEnvelope:", error);
+              }
+              break;
+            case drivers.QueueDataType.QDT_HOME_LIGHTS_TX:
+              try {
+                decoded = home_lights.TxEnvelope.decode(streamEntry.data);
+              } catch (error) {
+                console.error("Failed to decode home_lights.TxEnvelope:", error);
+              }
+              break;
             case drivers.QueueDataType.QDT_WIFI_LAMP_RX:
               try {
                 decoded = wifi_lamp.RxEnvelope.decode(streamEntry.data);
@@ -822,6 +852,24 @@ export async function parseFrame(
               queueId: result.queue,
               ptr: result.ptr,
               data: result.decoded as pwm_output.ITxEnvelope,
+              rawData: retainRawData ? result.rawData ?? null : null,
+              queueType: result.type
+            };
+            break;
+          case drivers.QueueDataType.QDT_HOME_LIGHTS_RX:
+            frame.homeLightsRx = {
+              queueId: result.queue,
+              ptr: result.ptr,
+              data: result.decoded as home_lights.IRxEnvelope,
+              rawData: retainRawData ? result.rawData ?? null : null,
+              queueType: result.type
+            };
+            break;
+          case drivers.QueueDataType.QDT_HOME_LIGHTS_TX:
+            frame.homeLightsTx = {
+              queueId: result.queue,
+              ptr: result.ptr,
+              data: result.decoded as home_lights.ITxEnvelope,
               rawData: retainRawData ? result.rawData ?? null : null,
               queueType: result.type
             };

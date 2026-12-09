@@ -155,6 +155,14 @@ pub struct Drivers {
     #[serde(rename = "dmesg", default, skip_serializing_if = "Option::is_none")]
     pub dmesg: Option<DmesgConfig>,
 
+    /// Home lights service (lamps on the home network, over its HTTP API)
+    #[serde(
+        rename = "home-lights",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub home_lights: Option<HomeLightsConfig>,
+
     /// Robot desk lamp with the XIAO ESP32-S3 head, over its WiFi REST API
     #[serde(rename = "wifi-lamp", default, skip_serializing_if = "Option::is_none")]
     pub wifi_lamp: Option<WifiLampConfig>,
@@ -608,6 +616,27 @@ impl Default for AirGradientOpenAirO1pstConfig {
     }
 }
 
+/// Home lights service: lamps read and changed through its plain-HTTP API.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct HomeLightsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// Service address, e.g. `http://192.168.0.200:8012` (plain http only).
+    pub url: String,
+
+    #[serde(
+        rename = "poll-interval",
+        with = "humantime_serde",
+        default = "default_home_lights_poll_interval"
+    )]
+    pub poll_interval: std::time::Duration,
+}
+
+fn default_home_lights_poll_interval() -> std::time::Duration {
+    std::time::Duration::from_secs(15)
+}
+
 /// Robot desk lamp (XIAO ESP32-S3 head) read and driven over its WiFi REST API.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct WifiLampConfig {
@@ -712,6 +741,7 @@ impl Default for Drivers {
             airgradient_open_air_o_1pst: None,
             victron_smartsolar_mppt: None,
             dmesg: None,
+            home_lights: None,
             wifi_lamp: None,
         }
     }
@@ -800,6 +830,27 @@ mod config_tests {
         assert!(victron.enabled);
         assert_eq!(victron.read_timeout, std::time::Duration::from_secs(30));
         assert_eq!(cfg.inference.as_ref().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn parses_home_lights_config() {
+        let cfg: Config = serde_yaml::from_str(
+            "drivers:\n  system-info: true\n  home-lights:\n    enabled: true\n    url: http://192.168.0.200:8012\ninference:\n",
+        )
+        .unwrap();
+        let lights = cfg.drivers.home_lights.unwrap();
+        assert!(lights.enabled);
+        assert_eq!(lights.url, "http://192.168.0.200:8012");
+        assert_eq!(lights.poll_interval, std::time::Duration::from_secs(15));
+
+        let cfg: Config = serde_yaml::from_str(
+            "drivers:\n  system-info: true\n  home-lights:\n    enabled: true\n    url: http://lights.local\n    poll-interval: 1m\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.drivers.home_lights.unwrap().poll_interval,
+            std::time::Duration::from_secs(60)
+        );
     }
 
     #[test]

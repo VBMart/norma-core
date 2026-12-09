@@ -42,6 +42,8 @@ class QueueDataType(enum.IntEnum):
     QDT_WIFI_LAMP_RX = 61
     QDT_KINEMATICS_RESULTS = 62
     QDT_KINEMATICS_MODELS = 63
+    QDT_HOME_LIGHTS_TX = 64
+    QDT_HOME_LIGHTS_RX = 65
 
 class StationCommandType(enum.IntEnum):
     STC_ST3215_COMMAND = 0
@@ -54,4 +56,5 @@ class StationCommandType(enum.IntEnum):
     STC_USB_VIDEO_COMMAND = 7
     STC_WIFI_LAMP_COMMAND = 8
     STC_KINEMATICS_COMMAND = 9
+    STC_HOME_LIGHTS_COMMAND = 10
 

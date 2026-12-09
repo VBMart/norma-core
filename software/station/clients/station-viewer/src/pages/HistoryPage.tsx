@@ -70,6 +70,8 @@ function HistoryPage() {
   const yahboomDogzillaLiteCount = parsedFrame?.yahboom_dogzilla_lite ? 1 : 0;
   const normvlaCount = parsedFrame?.normvla ? 1 : 0;
   const st3215TxCount = parsedFrame?.st3215Tx ? 1 : 0;
+  const homeLightsRxCount = parsedFrame?.homeLightsRx ? 1 : 0;
+  const homeLightsTxCount = parsedFrame?.homeLightsTx ? 1 : 0;
   const wifiLampRxCount = parsedFrame?.wifiLampRx?.length ?? 0;
   const wifiLampTxCount = parsedFrame?.wifiLampTx ? 1 : 0;
   const vescTrampaIndex = st3215Count;
@@ -89,7 +91,9 @@ function HistoryPage() {
   const yahboomDogzillaLiteIndex = dmesgIndex + dmesgCount;
   const normvlaIndex = yahboomDogzillaLiteIndex + yahboomDogzillaLiteCount;
   const st3215TxIndex = normvlaIndex + normvlaCount;
-  const wifiLampRxIndex = st3215TxIndex + st3215TxCount;
+  const homeLightsRxIndex = st3215TxIndex + st3215TxCount;
+  const homeLightsTxIndex = homeLightsRxIndex + homeLightsRxCount;
+  const wifiLampRxIndex = homeLightsTxIndex + homeLightsTxCount;
   const wifiLampTxIndex = wifiLampRxIndex + wifiLampRxCount;
   const otherEntriesIndex = wifiLampTxIndex + wifiLampTxCount;
 
@@ -349,6 +353,28 @@ function HistoryPage() {
                             </div>
                             <div className="text-text-label font-mono">
                               {formatPtrBytes(parsedFrame.yahboom_dogzilla_lite.ptr)}
+                            </div>
+                          </div>
+                        )}
+                        {parsedFrame.homeLightsRx && (
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                              <span className="text-accent-warning font-mono">{parsedFrame.homeLightsRx.queueId}</span>
+                              <span className="text-accent-warning text-xs px-1 py-0.5 bg-accent-warning/10 rounded">HOME LIGHTS</span>
+                            </div>
+                            <div className="text-text-label font-mono">
+                              {formatPtrBytes(parsedFrame.homeLightsRx.ptr)}
+                            </div>
+                          </div>
+                        )}
+                        {parsedFrame.homeLightsTx && (
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                              <span className="text-accent-warning font-mono">{parsedFrame.homeLightsTx.queueId}</span>
+                              <span className="text-accent-warning text-xs px-1 py-0.5 bg-accent-warning/10 rounded">HOME LIGHTS</span>
+                            </div>
+                            <div className="text-text-label font-mono">
+                              {formatPtrBytes(parsedFrame.homeLightsTx.ptr)}
                             </div>
                           </div>
                         )}
@@ -676,6 +702,36 @@ function HistoryPage() {
                       index={st3215TxIndex}
                       dataQueueType="st3215tx"
                       dataQueueId={parsedFrame.st3215Tx.queueId}
+                    />
+                  )}
+                  {parsedFrame.homeLightsRx && (
+                    <HistoryElement
+                      element={{
+                        queueId: parsedFrame.homeLightsRx.queueId,
+                        entryId: parsedFrame.homeLightsRx.ptr,
+                        data: parsedFrame.homeLightsRx.data,
+                        rawData: parsedFrame.homeLightsRx.rawData ?? null,
+                        type: getQueueType(parsedFrame.homeLightsRx.queueType),
+                        queueType: parsedFrame.homeLightsRx.queueType,
+                      }}
+                      index={homeLightsRxIndex}
+                      dataQueueType="home-lights"
+                      dataQueueId={parsedFrame.homeLightsRx.queueId}
+                    />
+                  )}
+                  {parsedFrame.homeLightsTx && (
+                    <HistoryElement
+                      element={{
+                        queueId: parsedFrame.homeLightsTx.queueId,
+                        entryId: parsedFrame.homeLightsTx.ptr,
+                        data: parsedFrame.homeLightsTx.data,
+                        rawData: parsedFrame.homeLightsTx.rawData ?? null,
+                        type: getQueueType(parsedFrame.homeLightsTx.queueType),
+                        queueType: parsedFrame.homeLightsTx.queueType,
+                      }}
+                      index={homeLightsTxIndex}
+                      dataQueueType="home-lights-tx"
+                      dataQueueId={parsedFrame.homeLightsTx.queueId}
                     />
                   )}
                   {parsedFrame.wifiLampRx?.map((entry, idx) => (

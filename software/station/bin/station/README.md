@@ -311,6 +311,7 @@ asyncio.run(main())
 |  | [VESC Trampa motor controllers](../../../drivers/vesc-trampa) | ✅ Supported |
 |  | [Victron SmartSolar MPPT](../../../drivers/victron-smartsolar-mppt) | ✅ Supported |
 |  | [PWM output](../../../drivers/pwm-output) | ✅ Linux supported |
+|  | [Home lights service lamps](../../../drivers/home-lights) | ✅ Supported |
 |  | IP cameras | 🚧 Work in Progress |
 | **Client Libraries** | Golang | 🚧 Work in Progress ([examples available](../../shared/station/)) |
 |  | Python | 🚧 Work in Progress ([examples available](../../shared/station_py/)) |
@@ -526,6 +527,21 @@ A longer `keyframe-interval` stores less, since a keyframe is several times the
 size of the frames after it, but a jump to a frame decodes more of its chain.
 Values above `5s` are taken as `5s`, so the viewer can still decode a chain in
 time. Each file still opens on a keyframe.
+
+`home-lights` reads and changes lamps through a home lights service's HTTP
+API (`GET /api/lamps`, `GET /api/presets`, `POST /api/lamps/{lamp}`,
+`POST /api/lamps/{lamp}/preset/{preset}`). Station polls it every
+`poll-interval` (default `15s`) and writes the lamps to `home-lights/rx` only
+when something changed; after a change from station-viewer it reads the lamps
+again one second later. Only plain `http://` addresses are supported.
+
+```yaml
+drivers:
+  home-lights:
+    enabled: true
+    url: http://192.168.0.200:8012
+    poll-interval: 15s
+```
 
 ```yaml
 # Optional S3-compatible upload destination, used when Cloud upload is disabled.

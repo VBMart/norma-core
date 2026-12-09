@@ -223,6 +223,7 @@ export const commands = $root.commands = (() => {
                 case 7:
                 case 8:
                 case 9:
+                case 10:
                     break;
                 }
             if (message.body != null && Object.hasOwnProperty.call(message, "body"))
@@ -300,6 +301,10 @@ export const commands = $root.commands = (() => {
             case "STC_KINEMATICS_COMMAND":
             case 9:
                 message.type = 9;
+                break;
+            case "STC_HOME_LIGHTS_COMMAND":
+            case 10:
+                message.type = 10;
                 break;
             }
             if (object.body != null)
@@ -801,6 +806,8 @@ export const drivers = $root.drivers = (() => {
      * @property {number} QDT_WIFI_LAMP_RX=61 QDT_WIFI_LAMP_RX value
      * @property {number} QDT_KINEMATICS_RESULTS=62 QDT_KINEMATICS_RESULTS value
      * @property {number} QDT_KINEMATICS_MODELS=63 QDT_KINEMATICS_MODELS value
+     * @property {number} QDT_HOME_LIGHTS_TX=64 QDT_HOME_LIGHTS_TX value
+     * @property {number} QDT_HOME_LIGHTS_RX=65 QDT_HOME_LIGHTS_RX value
      */
     drivers.QueueDataType = (function() {
         const valuesById = {}, values = Object.create(valuesById);
@@ -838,6 +845,8 @@ export const drivers = $root.drivers = (() => {
         values[valuesById[61] = "QDT_WIFI_LAMP_RX"] = 61;
         values[valuesById[62] = "QDT_KINEMATICS_RESULTS"] = 62;
         values[valuesById[63] = "QDT_KINEMATICS_MODELS"] = 63;
+        values[valuesById[64] = "QDT_HOME_LIGHTS_TX"] = 64;
+        values[valuesById[65] = "QDT_HOME_LIGHTS_RX"] = 65;
         return values;
     })();
 
@@ -855,6 +864,7 @@ export const drivers = $root.drivers = (() => {
      * @property {number} STC_USB_VIDEO_COMMAND=7 STC_USB_VIDEO_COMMAND value
      * @property {number} STC_WIFI_LAMP_COMMAND=8 STC_WIFI_LAMP_COMMAND value
      * @property {number} STC_KINEMATICS_COMMAND=9 STC_KINEMATICS_COMMAND value
+     * @property {number} STC_HOME_LIGHTS_COMMAND=10 STC_HOME_LIGHTS_COMMAND value
      */
     drivers.StationCommandType = (function() {
         const valuesById = {}, values = Object.create(valuesById);
@@ -868,6 +878,7 @@ export const drivers = $root.drivers = (() => {
         values[valuesById[7] = "STC_USB_VIDEO_COMMAND"] = 7;
         values[valuesById[8] = "STC_WIFI_LAMP_COMMAND"] = 8;
         values[valuesById[9] = "STC_KINEMATICS_COMMAND"] = 9;
+        values[valuesById[10] = "STC_HOME_LIGHTS_COMMAND"] = 10;
         return values;
     })();
 
@@ -1496,6 +1507,8 @@ export const inference = $root.inference = (() => {
                     case 61:
                     case 62:
                     case 63:
+                    case 64:
+                    case 65:
                         break;
                     }
                 return null;
@@ -1668,6 +1681,14 @@ export const inference = $root.inference = (() => {
                 case "QDT_KINEMATICS_MODELS":
                 case 63:
                     message.type = 63;
+                    break;
+                case "QDT_HOME_LIGHTS_TX":
+                case 64:
+                    message.type = 64;
+                    break;
+                case "QDT_HOME_LIGHTS_RX":
+                case 65:
+                    message.type = 65;
                     break;
                 }
                 return message;

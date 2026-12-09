@@ -266,7 +266,9 @@ export namespace drivers {
         QDT_WIFI_LAMP_TX = 60,
         QDT_WIFI_LAMP_RX = 61,
         QDT_KINEMATICS_RESULTS = 62,
-        QDT_KINEMATICS_MODELS = 63
+        QDT_KINEMATICS_MODELS = 63,
+        QDT_HOME_LIGHTS_TX = 64,
+        QDT_HOME_LIGHTS_RX = 65
     }
 
     /** StationCommandType enum. */
@@ -280,7 +282,8 @@ export namespace drivers {
         STC_PWM_OUTPUT_COMMAND = 6,
         STC_USB_VIDEO_COMMAND = 7,
         STC_WIFI_LAMP_COMMAND = 8,
-        STC_KINEMATICS_COMMAND = 9
+        STC_KINEMATICS_COMMAND = 9,
+        STC_HOME_LIGHTS_COMMAND = 10
     }
 }
 
@@ -16550,6 +16553,888 @@ export namespace pwm_output {
          * @returns Plain object
          */
         public static toObject(message: pwm_output.RxEnvelope, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+        /**
+         * Converts this RxEnvelope to JSON.
+         * @returns JSON object
+         */
+        public toJSON(): { [k: string]: any };
+
+        /**
+         * Gets the default type url for RxEnvelope
+         * @param [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns The default type url
+         */
+        public static getTypeUrl(typeUrlPrefix?: string): string;
+    }
+}
+
+/** Namespace home_lights. */
+export namespace home_lights {
+
+    /** HomeLightsSignalType enum. */
+    enum HomeLightsSignalType {
+        HOME_LIGHTS_SIGNAL_TYPE_UNSPECIFIED = 0,
+        HOME_LIGHTS_STATE = 1,
+        HOME_LIGHTS_COMMAND = 2,
+        HOME_LIGHTS_COMMAND_SUCCESS = 3,
+        HOME_LIGHTS_COMMAND_REJECTED = 4,
+        HOME_LIGHTS_COMMAND_FAILED = 5,
+        HOME_LIGHTS_SERVICE_ERROR = 6
+    }
+
+    /** Properties of a Lamp. */
+    interface ILamp {
+
+        /** Lamp id */
+        id?: (string|null);
+
+        /** Lamp name */
+        name?: (string|null);
+
+        /** Lamp room */
+        room?: (string|null);
+
+        /** Lamp model */
+        model?: (string|null);
+
+        /** Lamp ctMin */
+        ctMin?: (number|null);
+
+        /** Lamp ctMax */
+        ctMax?: (number|null);
+
+        /** Lamp online */
+        online?: (boolean|null);
+
+        /** Lamp power */
+        power?: (boolean|null);
+
+        /** Lamp brightness */
+        brightness?: (number|null);
+
+        /** Lamp ct */
+        ct?: (number|null);
+
+        /** Lamp error */
+        error?: (string|null);
+    }
+
+    /** Represents a Lamp. */
+    class Lamp implements ILamp {
+
+        /**
+         * Constructs a new Lamp.
+         * @param [properties] Properties to set
+         */
+        constructor(properties?: home_lights.ILamp);
+
+        /** Lamp id. */
+        public id: string;
+
+        /** Lamp name. */
+        public name: string;
+
+        /** Lamp room. */
+        public room: string;
+
+        /** Lamp model. */
+        public model: string;
+
+        /** Lamp ctMin. */
+        public ctMin: number;
+
+        /** Lamp ctMax. */
+        public ctMax: number;
+
+        /** Lamp online. */
+        public online: boolean;
+
+        /** Lamp power. */
+        public power: boolean;
+
+        /** Lamp brightness. */
+        public brightness: number;
+
+        /** Lamp ct. */
+        public ct: number;
+
+        /** Lamp error. */
+        public error: string;
+
+        /**
+         * Creates a new Lamp instance using the specified properties.
+         * @param [properties] Properties to set
+         * @returns Lamp instance
+         */
+        public static create(properties?: home_lights.ILamp): home_lights.Lamp;
+
+        /**
+         * Encodes the specified Lamp message. Does not implicitly {@link home_lights.Lamp.verify|verify} messages.
+         * @param message Lamp message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encode(message: home_lights.ILamp, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Encodes the specified Lamp message, length delimited. Does not implicitly {@link home_lights.Lamp.verify|verify} messages.
+         * @param message Lamp message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encodeDelimited(message: home_lights.ILamp, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Decodes a Lamp message from the specified reader or buffer.
+         * @param reader Reader or buffer to decode from
+         * @param [length] Message length if known beforehand
+         * @returns Lamp
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): home_lights.Lamp;
+
+        /**
+         * Decodes a Lamp message from the specified reader or buffer, length delimited.
+         * @param reader Reader or buffer to decode from
+         * @returns Lamp
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): home_lights.Lamp;
+
+        /**
+         * Verifies a Lamp message.
+         * @param message Plain object to verify
+         * @returns `null` if valid, otherwise the reason why it is not
+         */
+        public static verify(message: { [k: string]: any }): (string|null);
+
+        /**
+         * Creates a Lamp message from a plain object. Also converts values to their respective internal types.
+         * @param object Plain object
+         * @returns Lamp
+         */
+        public static fromObject(object: { [k: string]: any }): home_lights.Lamp;
+
+        /**
+         * Creates a plain object from a Lamp message. Also converts values to other types if specified.
+         * @param message Lamp
+         * @param [options] Conversion options
+         * @returns Plain object
+         */
+        public static toObject(message: home_lights.Lamp, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+        /**
+         * Converts this Lamp to JSON.
+         * @returns JSON object
+         */
+        public toJSON(): { [k: string]: any };
+
+        /**
+         * Gets the default type url for Lamp
+         * @param [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns The default type url
+         */
+        public static getTypeUrl(typeUrlPrefix?: string): string;
+    }
+
+    /** Properties of a Preset. */
+    interface IPreset {
+
+        /** Preset id */
+        id?: (string|null);
+
+        /** Preset name */
+        name?: (string|null);
+
+        /** Preset brightness */
+        brightness?: (number|null);
+
+        /** Preset ct */
+        ct?: (number|null);
+    }
+
+    /** Represents a Preset. */
+    class Preset implements IPreset {
+
+        /**
+         * Constructs a new Preset.
+         * @param [properties] Properties to set
+         */
+        constructor(properties?: home_lights.IPreset);
+
+        /** Preset id. */
+        public id: string;
+
+        /** Preset name. */
+        public name: string;
+
+        /** Preset brightness. */
+        public brightness: number;
+
+        /** Preset ct. */
+        public ct: number;
+
+        /**
+         * Creates a new Preset instance using the specified properties.
+         * @param [properties] Properties to set
+         * @returns Preset instance
+         */
+        public static create(properties?: home_lights.IPreset): home_lights.Preset;
+
+        /**
+         * Encodes the specified Preset message. Does not implicitly {@link home_lights.Preset.verify|verify} messages.
+         * @param message Preset message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encode(message: home_lights.IPreset, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Encodes the specified Preset message, length delimited. Does not implicitly {@link home_lights.Preset.verify|verify} messages.
+         * @param message Preset message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encodeDelimited(message: home_lights.IPreset, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Decodes a Preset message from the specified reader or buffer.
+         * @param reader Reader or buffer to decode from
+         * @param [length] Message length if known beforehand
+         * @returns Preset
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): home_lights.Preset;
+
+        /**
+         * Decodes a Preset message from the specified reader or buffer, length delimited.
+         * @param reader Reader or buffer to decode from
+         * @returns Preset
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): home_lights.Preset;
+
+        /**
+         * Verifies a Preset message.
+         * @param message Plain object to verify
+         * @returns `null` if valid, otherwise the reason why it is not
+         */
+        public static verify(message: { [k: string]: any }): (string|null);
+
+        /**
+         * Creates a Preset message from a plain object. Also converts values to their respective internal types.
+         * @param object Plain object
+         * @returns Preset
+         */
+        public static fromObject(object: { [k: string]: any }): home_lights.Preset;
+
+        /**
+         * Creates a plain object from a Preset message. Also converts values to other types if specified.
+         * @param message Preset
+         * @param [options] Conversion options
+         * @returns Plain object
+         */
+        public static toObject(message: home_lights.Preset, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+        /**
+         * Converts this Preset to JSON.
+         * @returns JSON object
+         */
+        public toJSON(): { [k: string]: any };
+
+        /**
+         * Gets the default type url for Preset
+         * @param [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns The default type url
+         */
+        public static getTypeUrl(typeUrlPrefix?: string): string;
+    }
+
+    /** PowerChange enum. */
+    enum PowerChange {
+        POWER_CHANGE_KEEP = 0,
+        POWER_CHANGE_ON = 1,
+        POWER_CHANGE_OFF = 2,
+        POWER_CHANGE_TOGGLE = 3
+    }
+
+    /** Properties of a SetLamp. */
+    interface ISetLamp {
+
+        /** SetLamp power */
+        power?: (home_lights.PowerChange|null);
+
+        /** SetLamp brightness */
+        brightness?: (number|null);
+
+        /** SetLamp ct */
+        ct?: (number|null);
+    }
+
+    /** Represents a SetLamp. */
+    class SetLamp implements ISetLamp {
+
+        /**
+         * Constructs a new SetLamp.
+         * @param [properties] Properties to set
+         */
+        constructor(properties?: home_lights.ISetLamp);
+
+        /** SetLamp power. */
+        public power: home_lights.PowerChange;
+
+        /** SetLamp brightness. */
+        public brightness: number;
+
+        /** SetLamp ct. */
+        public ct: number;
+
+        /**
+         * Creates a new SetLamp instance using the specified properties.
+         * @param [properties] Properties to set
+         * @returns SetLamp instance
+         */
+        public static create(properties?: home_lights.ISetLamp): home_lights.SetLamp;
+
+        /**
+         * Encodes the specified SetLamp message. Does not implicitly {@link home_lights.SetLamp.verify|verify} messages.
+         * @param message SetLamp message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encode(message: home_lights.ISetLamp, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Encodes the specified SetLamp message, length delimited. Does not implicitly {@link home_lights.SetLamp.verify|verify} messages.
+         * @param message SetLamp message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encodeDelimited(message: home_lights.ISetLamp, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Decodes a SetLamp message from the specified reader or buffer.
+         * @param reader Reader or buffer to decode from
+         * @param [length] Message length if known beforehand
+         * @returns SetLamp
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): home_lights.SetLamp;
+
+        /**
+         * Decodes a SetLamp message from the specified reader or buffer, length delimited.
+         * @param reader Reader or buffer to decode from
+         * @returns SetLamp
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): home_lights.SetLamp;
+
+        /**
+         * Verifies a SetLamp message.
+         * @param message Plain object to verify
+         * @returns `null` if valid, otherwise the reason why it is not
+         */
+        public static verify(message: { [k: string]: any }): (string|null);
+
+        /**
+         * Creates a SetLamp message from a plain object. Also converts values to their respective internal types.
+         * @param object Plain object
+         * @returns SetLamp
+         */
+        public static fromObject(object: { [k: string]: any }): home_lights.SetLamp;
+
+        /**
+         * Creates a plain object from a SetLamp message. Also converts values to other types if specified.
+         * @param message SetLamp
+         * @param [options] Conversion options
+         * @returns Plain object
+         */
+        public static toObject(message: home_lights.SetLamp, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+        /**
+         * Converts this SetLamp to JSON.
+         * @returns JSON object
+         */
+        public toJSON(): { [k: string]: any };
+
+        /**
+         * Gets the default type url for SetLamp
+         * @param [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns The default type url
+         */
+        public static getTypeUrl(typeUrlPrefix?: string): string;
+    }
+
+    /** Properties of an ApplyPreset. */
+    interface IApplyPreset {
+
+        /** ApplyPreset presetId */
+        presetId?: (string|null);
+    }
+
+    /** Represents an ApplyPreset. */
+    class ApplyPreset implements IApplyPreset {
+
+        /**
+         * Constructs a new ApplyPreset.
+         * @param [properties] Properties to set
+         */
+        constructor(properties?: home_lights.IApplyPreset);
+
+        /** ApplyPreset presetId. */
+        public presetId: string;
+
+        /**
+         * Creates a new ApplyPreset instance using the specified properties.
+         * @param [properties] Properties to set
+         * @returns ApplyPreset instance
+         */
+        public static create(properties?: home_lights.IApplyPreset): home_lights.ApplyPreset;
+
+        /**
+         * Encodes the specified ApplyPreset message. Does not implicitly {@link home_lights.ApplyPreset.verify|verify} messages.
+         * @param message ApplyPreset message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encode(message: home_lights.IApplyPreset, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Encodes the specified ApplyPreset message, length delimited. Does not implicitly {@link home_lights.ApplyPreset.verify|verify} messages.
+         * @param message ApplyPreset message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encodeDelimited(message: home_lights.IApplyPreset, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Decodes an ApplyPreset message from the specified reader or buffer.
+         * @param reader Reader or buffer to decode from
+         * @param [length] Message length if known beforehand
+         * @returns ApplyPreset
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): home_lights.ApplyPreset;
+
+        /**
+         * Decodes an ApplyPreset message from the specified reader or buffer, length delimited.
+         * @param reader Reader or buffer to decode from
+         * @returns ApplyPreset
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): home_lights.ApplyPreset;
+
+        /**
+         * Verifies an ApplyPreset message.
+         * @param message Plain object to verify
+         * @returns `null` if valid, otherwise the reason why it is not
+         */
+        public static verify(message: { [k: string]: any }): (string|null);
+
+        /**
+         * Creates an ApplyPreset message from a plain object. Also converts values to their respective internal types.
+         * @param object Plain object
+         * @returns ApplyPreset
+         */
+        public static fromObject(object: { [k: string]: any }): home_lights.ApplyPreset;
+
+        /**
+         * Creates a plain object from an ApplyPreset message. Also converts values to other types if specified.
+         * @param message ApplyPreset
+         * @param [options] Conversion options
+         * @returns Plain object
+         */
+        public static toObject(message: home_lights.ApplyPreset, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+        /**
+         * Converts this ApplyPreset to JSON.
+         * @returns JSON object
+         */
+        public toJSON(): { [k: string]: any };
+
+        /**
+         * Gets the default type url for ApplyPreset
+         * @param [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns The default type url
+         */
+        public static getTypeUrl(typeUrlPrefix?: string): string;
+    }
+
+    /** Properties of a Command. */
+    interface ICommand {
+
+        /** Command lampId */
+        lampId?: (string|null);
+
+        /** Command set */
+        set?: (home_lights.ISetLamp|null);
+
+        /** Command preset */
+        preset?: (home_lights.IApplyPreset|null);
+    }
+
+    /** Represents a Command. */
+    class Command implements ICommand {
+
+        /**
+         * Constructs a new Command.
+         * @param [properties] Properties to set
+         */
+        constructor(properties?: home_lights.ICommand);
+
+        /** Command lampId. */
+        public lampId: string;
+
+        /** Command set. */
+        public set?: (home_lights.ISetLamp|null);
+
+        /** Command preset. */
+        public preset?: (home_lights.IApplyPreset|null);
+
+        /**
+         * Creates a new Command instance using the specified properties.
+         * @param [properties] Properties to set
+         * @returns Command instance
+         */
+        public static create(properties?: home_lights.ICommand): home_lights.Command;
+
+        /**
+         * Encodes the specified Command message. Does not implicitly {@link home_lights.Command.verify|verify} messages.
+         * @param message Command message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encode(message: home_lights.ICommand, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Encodes the specified Command message, length delimited. Does not implicitly {@link home_lights.Command.verify|verify} messages.
+         * @param message Command message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encodeDelimited(message: home_lights.ICommand, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Decodes a Command message from the specified reader or buffer.
+         * @param reader Reader or buffer to decode from
+         * @param [length] Message length if known beforehand
+         * @returns Command
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): home_lights.Command;
+
+        /**
+         * Decodes a Command message from the specified reader or buffer, length delimited.
+         * @param reader Reader or buffer to decode from
+         * @returns Command
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): home_lights.Command;
+
+        /**
+         * Verifies a Command message.
+         * @param message Plain object to verify
+         * @returns `null` if valid, otherwise the reason why it is not
+         */
+        public static verify(message: { [k: string]: any }): (string|null);
+
+        /**
+         * Creates a Command message from a plain object. Also converts values to their respective internal types.
+         * @param object Plain object
+         * @returns Command
+         */
+        public static fromObject(object: { [k: string]: any }): home_lights.Command;
+
+        /**
+         * Creates a plain object from a Command message. Also converts values to other types if specified.
+         * @param message Command
+         * @param [options] Conversion options
+         * @returns Plain object
+         */
+        public static toObject(message: home_lights.Command, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+        /**
+         * Converts this Command to JSON.
+         * @returns JSON object
+         */
+        public toJSON(): { [k: string]: any };
+
+        /**
+         * Gets the default type url for Command
+         * @param [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns The default type url
+         */
+        public static getTypeUrl(typeUrlPrefix?: string): string;
+    }
+
+    /** Properties of a TxEnvelope. */
+    interface ITxEnvelope {
+
+        /** TxEnvelope monotonicStampNs */
+        monotonicStampNs?: (Long|null);
+
+        /** TxEnvelope localStampNs */
+        localStampNs?: (Long|null);
+
+        /** TxEnvelope appStartId */
+        appStartId?: (Long|null);
+
+        /** TxEnvelope commandId */
+        commandId?: (Uint8Array|null);
+
+        /** TxEnvelope command */
+        command?: (home_lights.ICommand|null);
+    }
+
+    /** Represents a TxEnvelope. */
+    class TxEnvelope implements ITxEnvelope {
+
+        /**
+         * Constructs a new TxEnvelope.
+         * @param [properties] Properties to set
+         */
+        constructor(properties?: home_lights.ITxEnvelope);
+
+        /** TxEnvelope monotonicStampNs. */
+        public monotonicStampNs: Long;
+
+        /** TxEnvelope localStampNs. */
+        public localStampNs: Long;
+
+        /** TxEnvelope appStartId. */
+        public appStartId: Long;
+
+        /** TxEnvelope commandId. */
+        public commandId: Uint8Array;
+
+        /** TxEnvelope command. */
+        public command?: (home_lights.ICommand|null);
+
+        /**
+         * Creates a new TxEnvelope instance using the specified properties.
+         * @param [properties] Properties to set
+         * @returns TxEnvelope instance
+         */
+        public static create(properties?: home_lights.ITxEnvelope): home_lights.TxEnvelope;
+
+        /**
+         * Encodes the specified TxEnvelope message. Does not implicitly {@link home_lights.TxEnvelope.verify|verify} messages.
+         * @param message TxEnvelope message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encode(message: home_lights.ITxEnvelope, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Encodes the specified TxEnvelope message, length delimited. Does not implicitly {@link home_lights.TxEnvelope.verify|verify} messages.
+         * @param message TxEnvelope message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encodeDelimited(message: home_lights.ITxEnvelope, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Decodes a TxEnvelope message from the specified reader or buffer.
+         * @param reader Reader or buffer to decode from
+         * @param [length] Message length if known beforehand
+         * @returns TxEnvelope
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): home_lights.TxEnvelope;
+
+        /**
+         * Decodes a TxEnvelope message from the specified reader or buffer, length delimited.
+         * @param reader Reader or buffer to decode from
+         * @returns TxEnvelope
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): home_lights.TxEnvelope;
+
+        /**
+         * Verifies a TxEnvelope message.
+         * @param message Plain object to verify
+         * @returns `null` if valid, otherwise the reason why it is not
+         */
+        public static verify(message: { [k: string]: any }): (string|null);
+
+        /**
+         * Creates a TxEnvelope message from a plain object. Also converts values to their respective internal types.
+         * @param object Plain object
+         * @returns TxEnvelope
+         */
+        public static fromObject(object: { [k: string]: any }): home_lights.TxEnvelope;
+
+        /**
+         * Creates a plain object from a TxEnvelope message. Also converts values to other types if specified.
+         * @param message TxEnvelope
+         * @param [options] Conversion options
+         * @returns Plain object
+         */
+        public static toObject(message: home_lights.TxEnvelope, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+        /**
+         * Converts this TxEnvelope to JSON.
+         * @returns JSON object
+         */
+        public toJSON(): { [k: string]: any };
+
+        /**
+         * Gets the default type url for TxEnvelope
+         * @param [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
+         * @returns The default type url
+         */
+        public static getTypeUrl(typeUrlPrefix?: string): string;
+    }
+
+    /** Properties of a RxEnvelope. */
+    interface IRxEnvelope {
+
+        /** RxEnvelope monotonicStampNs */
+        monotonicStampNs?: (Long|null);
+
+        /** RxEnvelope localStampNs */
+        localStampNs?: (Long|null);
+
+        /** RxEnvelope appStartId */
+        appStartId?: (Long|null);
+
+        /** RxEnvelope signalType */
+        signalType?: (home_lights.HomeLightsSignalType|null);
+
+        /** RxEnvelope serviceUrl */
+        serviceUrl?: (string|null);
+
+        /** RxEnvelope serviceOnline */
+        serviceOnline?: (boolean|null);
+
+        /** RxEnvelope lamps */
+        lamps?: (home_lights.ILamp[]|null);
+
+        /** RxEnvelope presets */
+        presets?: (home_lights.IPreset[]|null);
+
+        /** RxEnvelope command */
+        command?: (home_lights.ITxEnvelope|null);
+
+        /** RxEnvelope error */
+        error?: (string|null);
+    }
+
+    /** Represents a RxEnvelope. */
+    class RxEnvelope implements IRxEnvelope {
+
+        /**
+         * Constructs a new RxEnvelope.
+         * @param [properties] Properties to set
+         */
+        constructor(properties?: home_lights.IRxEnvelope);
+
+        /** RxEnvelope monotonicStampNs. */
+        public monotonicStampNs: Long;
+
+        /** RxEnvelope localStampNs. */
+        public localStampNs: Long;
+
+        /** RxEnvelope appStartId. */
+        public appStartId: Long;
+
+        /** RxEnvelope signalType. */
+        public signalType: home_lights.HomeLightsSignalType;
+
+        /** RxEnvelope serviceUrl. */
+        public serviceUrl: string;
+
+        /** RxEnvelope serviceOnline. */
+        public serviceOnline: boolean;
+
+        /** RxEnvelope lamps. */
+        public lamps: home_lights.ILamp[];
+
+        /** RxEnvelope presets. */
+        public presets: home_lights.IPreset[];
+
+        /** RxEnvelope command. */
+        public command?: (home_lights.ITxEnvelope|null);
+
+        /** RxEnvelope error. */
+        public error: string;
+
+        /**
+         * Creates a new RxEnvelope instance using the specified properties.
+         * @param [properties] Properties to set
+         * @returns RxEnvelope instance
+         */
+        public static create(properties?: home_lights.IRxEnvelope): home_lights.RxEnvelope;
+
+        /**
+         * Encodes the specified RxEnvelope message. Does not implicitly {@link home_lights.RxEnvelope.verify|verify} messages.
+         * @param message RxEnvelope message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encode(message: home_lights.IRxEnvelope, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Encodes the specified RxEnvelope message, length delimited. Does not implicitly {@link home_lights.RxEnvelope.verify|verify} messages.
+         * @param message RxEnvelope message or plain object to encode
+         * @param [writer] Writer to encode to
+         * @returns Writer
+         */
+        public static encodeDelimited(message: home_lights.IRxEnvelope, writer?: $protobuf.Writer): $protobuf.Writer;
+
+        /**
+         * Decodes a RxEnvelope message from the specified reader or buffer.
+         * @param reader Reader or buffer to decode from
+         * @param [length] Message length if known beforehand
+         * @returns RxEnvelope
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): home_lights.RxEnvelope;
+
+        /**
+         * Decodes a RxEnvelope message from the specified reader or buffer, length delimited.
+         * @param reader Reader or buffer to decode from
+         * @returns RxEnvelope
+         * @throws {Error} If the payload is not a reader or valid buffer
+         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+         */
+        public static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): home_lights.RxEnvelope;
+
+        /**
+         * Verifies a RxEnvelope message.
+         * @param message Plain object to verify
+         * @returns `null` if valid, otherwise the reason why it is not
+         */
+        public static verify(message: { [k: string]: any }): (string|null);
+
+        /**
+         * Creates a RxEnvelope message from a plain object. Also converts values to their respective internal types.
+         * @param object Plain object
+         * @returns RxEnvelope
+         */
+        public static fromObject(object: { [k: string]: any }): home_lights.RxEnvelope;
+
+        /**
+         * Creates a plain object from a RxEnvelope message. Also converts values to other types if specified.
+         * @param message RxEnvelope
+         * @param [options] Conversion options
+         * @returns Plain object
+         */
+        public static toObject(message: home_lights.RxEnvelope, options?: $protobuf.IConversionOptions): { [k: string]: any };
 
         /**
          * Converts this RxEnvelope to JSON.

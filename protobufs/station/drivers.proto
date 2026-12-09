@@ -49,6 +49,9 @@ enum QueueDataType {
 
     QDT_KINEMATICS_RESULTS = 62; // kinematics.Result
     QDT_KINEMATICS_MODELS  = 63; // kinematics.ModelEvent
+
+    QDT_HOME_LIGHTS_TX = 64; // home_lights.TxEnvelope
+    QDT_HOME_LIGHTS_RX = 65; // home_lights.RxEnvelope
 }
 
 enum StationCommandType {
@@ -62,4 +65,5 @@ enum StationCommandType {
     STC_USB_VIDEO_COMMAND               = 7; // usbvideo.Command
     STC_WIFI_LAMP_COMMAND               = 8; // wifi_lamp.Command
     STC_KINEMATICS_COMMAND              = 9; // kinematics.Command
+    STC_HOME_LIGHTS_COMMAND             = 10; // home_lights.Command
 }

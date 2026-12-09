@@ -437,6 +437,8 @@ fn queue_rules() -> &'static [QueueRule] {
         ("*/startups", Passive, Zstd, true, false),
         ("*/inference-tags/rx", Passive, Zstd, true, false),
         ("*/motors_mirroring/modes", Passive, Zstd, true, false),
+        ("*/home-lights/rx", Passive, Zstd, true, false),
+        ("*/home-lights/tx", Passive, Zstd, true, false),
         ("*/wifi-lamp/*/rx", Passive, Zstd, true, false),
         ("*/wifi-lamp/tx", Passive, Zstd, true, false),
     ]
@@ -832,6 +834,27 @@ impl Station {
                 }
             } else {
                 log::info!("PWM output driver disabled by configuration");
+            }
+        }
+
+        if let Some(home_lights_config) = &self.config.drivers.home_lights {
+            if home_lights_config.enabled {
+                let config = home_lights::HomeLightsDriverConfig {
+                    url: home_lights_config.url.clone(),
+                    poll_interval: home_lights_config.poll_interval,
+                };
+
+                if let Err(e) = home_lights::start_home_lights_driver(
+                    self.normfs.clone(),
+                    self.engine.clone(),
+                    config,
+                )
+                .await
+                {
+                    log::error!("Failed to start home lights driver: {}", e);
+                }
+            } else {
+                log::info!("Home lights driver disabled by configuration");
             }
         }
 
@@ -1746,6 +1769,8 @@ mod tests {
             "/inst123/startups",
             "/inst123/inference-tags/rx",
             "/inst123/motors_mirroring/modes",
+            "/inst123/home-lights/rx",
+            "/inst123/home-lights/tx",
             "/inst123/wifi-lamp/192.168.0.56/rx",
             "/inst123/wifi-lamp/tx",
             "/inst123/usbvideo/tx",
