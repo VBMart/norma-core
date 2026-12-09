@@ -6,7 +6,7 @@ import webSocketManager from '../api/websocket';
 import { useInferenceState, useWakeLock } from '../hooks';
 import { useLocation, Link, useNavigate } from 'react-router-dom';
 import { getMotorVoltage } from '../st3215/motor-parser';
-import { supportsSt3215Bus } from '@/devices/st3215-models';
+import { resolveSt3215Model, supportsSt3215Bus } from '@/devices/st3215-models';
 
 const MIN_CALIBRATED_RANGE = 100;
 const actionButtonClasses = 'inline-flex w-full shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-4 py-2 text-sm font-bold transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto md:px-6 md:py-3 md:text-base';
@@ -64,7 +64,8 @@ const St3215BusCalibrationPage: React.FC = () => {
     (motor: st3215.InferenceState.IMotorState) => getMotorRange(motor) < MIN_CALIBRATED_RANGE
   ) ?? [];
   const allMotorsNarrow = motorsWithNarrowRange.length === (currentBusState?.motors?.length ?? 0);
-  const showMoveOverlay = !isCalibrationFrozen && !showResetConfirmation && allMotorsNarrow;
+  const calibrationUi = currentBusState ? resolveSt3215Model(currentBusState)?.calibrationUi : undefined;
+  const showMoveOverlay = !isCalibrationFrozen && !showResetConfirmation && (allMotorsNarrow || !!calibrationUi);
 
   const calibrationState = currentBusState?.autoCalibration;
   const isCalibrating = calibrationState?.status === st3215.AutoCalibrationState.Status.IN_PROGRESS;
@@ -185,13 +186,15 @@ const St3215BusCalibrationPage: React.FC = () => {
             animation: isLowVoltage ? undefined : 'gentlePulse 2s ease-in-out infinite'
           }}
         >
-          {isLowVoltage ? '⚠️ Auto Calibrate' : '🪄✨ Auto Calibrate'}
+          {calibrationUi
+            ? `${isLowVoltage ? '⚠️' : '💡'} ${calibrationUi.autoCalibrateLabel}`
+            : isLowVoltage ? '⚠️ Auto Calibrate' : '🪄✨ Auto Calibrate'}
         </button>
       );
     };
 
     const renderSaveButton = () => {
-      if (isCalibrationFrozen) {
+      if (isCalibrationFrozen || calibrationUi?.manualSave === false) {
         return null;
       }
 
@@ -341,10 +344,10 @@ const St3215BusCalibrationPage: React.FC = () => {
               <div className="absolute inset-0 z-30 flex items-center justify-center bg-surface-overlay-light backdrop-blur-sm pointer-events-none">
                 <div className="max-w-md text-center px-6 py-8">
                   <p className="text-2xl font-bold text-accent-warning mb-4">
-                    Move all motors through their full range
+                    {calibrationUi?.instructionsTitle ?? 'Move all motors through their full range'}
                   </p>
                   <p className="text-text-secondary mb-4">
-                    Slowly move each joint from one limit to the other so the 3D view matches your arm's position.
+                    {calibrationUi?.instructions ?? "Slowly move each joint from one limit to the other so the 3D view matches your arm's position."}
                   </p>
                 </div>
               </div>
