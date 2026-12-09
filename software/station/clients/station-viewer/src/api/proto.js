@@ -203,7 +203,7 @@ export const commands = $root.commands = (() => {
                 case 6:
                 case 7:
                 case 8:
-                case 9:
+                case 10:
                     break;
                 }
             if (message.body != null && message.hasOwnProperty("body"))
@@ -277,8 +277,8 @@ export const commands = $root.commands = (() => {
                 message.type = 8;
                 break;
             case "STC_HOME_LIGHTS_COMMAND":
-            case 9:
-                message.type = 9;
+            case 10:
+                message.type = 10;
                 break;
             }
             if (object.body != null)
@@ -749,8 +749,8 @@ export const drivers = $root.drivers = (() => {
      * @property {number} QDT_ARDUINO_NICLA_SENSE_ME_RX=59 QDT_ARDUINO_NICLA_SENSE_ME_RX value
      * @property {number} QDT_WIFI_LAMP_TX=60 QDT_WIFI_LAMP_TX value
      * @property {number} QDT_WIFI_LAMP_RX=61 QDT_WIFI_LAMP_RX value
-     * @property {number} QDT_HOME_LIGHTS_TX=62 QDT_HOME_LIGHTS_TX value
-     * @property {number} QDT_HOME_LIGHTS_RX=63 QDT_HOME_LIGHTS_RX value
+     * @property {number} QDT_HOME_LIGHTS_TX=64 QDT_HOME_LIGHTS_TX value
+     * @property {number} QDT_HOME_LIGHTS_RX=65 QDT_HOME_LIGHTS_RX value
      */
     drivers.QueueDataType = (function() {
         const valuesById = {}, values = Object.create(valuesById);
@@ -786,8 +786,8 @@ export const drivers = $root.drivers = (() => {
         values[valuesById[59] = "QDT_ARDUINO_NICLA_SENSE_ME_RX"] = 59;
         values[valuesById[60] = "QDT_WIFI_LAMP_TX"] = 60;
         values[valuesById[61] = "QDT_WIFI_LAMP_RX"] = 61;
-        values[valuesById[62] = "QDT_HOME_LIGHTS_TX"] = 62;
-        values[valuesById[63] = "QDT_HOME_LIGHTS_RX"] = 63;
+        values[valuesById[64] = "QDT_HOME_LIGHTS_TX"] = 64;
+        values[valuesById[65] = "QDT_HOME_LIGHTS_RX"] = 65;
         return values;
     })();
 
@@ -804,7 +804,7 @@ export const drivers = $root.drivers = (() => {
      * @property {number} STC_PWM_OUTPUT_COMMAND=6 STC_PWM_OUTPUT_COMMAND value
      * @property {number} STC_USB_VIDEO_COMMAND=7 STC_USB_VIDEO_COMMAND value
      * @property {number} STC_WIFI_LAMP_COMMAND=8 STC_WIFI_LAMP_COMMAND value
-     * @property {number} STC_HOME_LIGHTS_COMMAND=9 STC_HOME_LIGHTS_COMMAND value
+     * @property {number} STC_HOME_LIGHTS_COMMAND=10 STC_HOME_LIGHTS_COMMAND value
      */
     drivers.StationCommandType = (function() {
         const valuesById = {}, values = Object.create(valuesById);
@@ -817,7 +817,7 @@ export const drivers = $root.drivers = (() => {
         values[valuesById[6] = "STC_PWM_OUTPUT_COMMAND"] = 6;
         values[valuesById[7] = "STC_USB_VIDEO_COMMAND"] = 7;
         values[valuesById[8] = "STC_WIFI_LAMP_COMMAND"] = 8;
-        values[valuesById[9] = "STC_HOME_LIGHTS_COMMAND"] = 9;
+        values[valuesById[10] = "STC_HOME_LIGHTS_COMMAND"] = 10;
         return values;
     })();
 
@@ -1394,8 +1394,8 @@ export const inference = $root.inference = (() => {
                     case 59:
                     case 60:
                     case 61:
-                    case 62:
-                    case 63:
+                    case 64:
+                    case 65:
                         break;
                     }
                 return null;
@@ -1560,12 +1560,12 @@ export const inference = $root.inference = (() => {
                     message.type = 61;
                     break;
                 case "QDT_HOME_LIGHTS_TX":
-                case 62:
-                    message.type = 62;
+                case 64:
+                    message.type = 64;
                     break;
                 case "QDT_HOME_LIGHTS_RX":
-                case 63:
-                    message.type = 63;
+                case 65:
+                    message.type = 65;
                     break;
                 }
                 return message;
