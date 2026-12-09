@@ -619,7 +619,7 @@ pub struct HomeLightsConfig {
 
     #[serde(
         rename = "poll-interval",
-        with = "humantime_serde",
+        with = "duration_serde",
         default = "default_home_lights_poll_interval"
     )]
     pub poll_interval: std::time::Duration,
@@ -897,7 +897,7 @@ mod config_tests {
 
     #[test]
     fn parses_home_lights_config() {
-        let cfg: Config = serde_yaml::from_str(
+        let cfg: Config = serde_saphyr::from_str(
             "drivers:\n  system-info: true\n  home-lights:\n    enabled: true\n    url: http://192.168.0.200:8012\ninference:\n",
         )
         .unwrap();
@@ -906,7 +906,7 @@ mod config_tests {
         assert_eq!(lights.url, "http://192.168.0.200:8012");
         assert_eq!(lights.poll_interval, std::time::Duration::from_secs(15));
 
-        let cfg: Config = serde_yaml::from_str(
+        let cfg: Config = serde_saphyr::from_str(
             "drivers:\n  system-info: true\n  home-lights:\n    enabled: true\n    url: http://lights.local\n    poll-interval: 1m\n",
         )
         .unwrap();
