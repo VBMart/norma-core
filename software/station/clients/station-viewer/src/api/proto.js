@@ -49663,9 +49663,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.Writer} [writer] Writer to encode to
          * @returns {$protobuf.Writer} Writer
          */
-        Lamp.encode = function encode(message, writer) {
+        Lamp.encode = function encode(message, writer, q) {
             if (!writer)
                 writer = $Writer.create();
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             if (message.id != null && Object.hasOwnProperty.call(message, "id"))
                 writer.uint32(/* id 1, wireType 2 =*/10).string(message.id);
             if (message.name != null && Object.hasOwnProperty.call(message, "name"))
@@ -49701,7 +49705,7 @@ export const home_lights = $root.home_lights = (() => {
          * @returns {$protobuf.Writer} Writer
          */
         Lamp.encodeDelimited = function encodeDelimited(message, writer) {
-            return this.encode(message, writer).ldelim();
+            return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
         };
 
         /**
@@ -49722,7 +49726,17 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $Reader.recursionLimit)
                 throw Error("maximum nesting depth exceeded");
-            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.Lamp();
+            let end, message;
+            if (length === undefined)
+                end = reader.len;
+            else {
+                end = reader.pos + length;
+                if (end > reader.len)
+                    throw RangeError("index out of range");
+                length = reader.len;
+                reader.len = end;
+            }
+            message = new $root.home_lights.Lamp();
             while (reader.pos < end) {
                 let tag = reader.uint32();
                 if (tag === error)
@@ -49777,6 +49791,11 @@ export const home_lights = $root.home_lights = (() => {
                     break;
                 }
             }
+            if (length !== undefined) {
+                if (reader.pos !== end)
+                    throw RangeError("index out of range");
+                reader.len = length;
+            }
             return message;
         };
 
@@ -49811,37 +49830,37 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $util.recursionLimit)
                 return "maximum nesting depth exceeded";
-            if (message.id != null && message.hasOwnProperty("id"))
+            if (message.id != null && Object.hasOwnProperty.call(message, "id"))
                 if (!$util.isString(message.id))
                     return "id: string expected";
-            if (message.name != null && message.hasOwnProperty("name"))
+            if (message.name != null && Object.hasOwnProperty.call(message, "name"))
                 if (!$util.isString(message.name))
                     return "name: string expected";
-            if (message.room != null && message.hasOwnProperty("room"))
+            if (message.room != null && Object.hasOwnProperty.call(message, "room"))
                 if (!$util.isString(message.room))
                     return "room: string expected";
-            if (message.model != null && message.hasOwnProperty("model"))
+            if (message.model != null && Object.hasOwnProperty.call(message, "model"))
                 if (!$util.isString(message.model))
                     return "model: string expected";
-            if (message.ctMin != null && message.hasOwnProperty("ctMin"))
+            if (message.ctMin != null && Object.hasOwnProperty.call(message, "ctMin"))
                 if (!$util.isInteger(message.ctMin))
                     return "ctMin: integer expected";
-            if (message.ctMax != null && message.hasOwnProperty("ctMax"))
+            if (message.ctMax != null && Object.hasOwnProperty.call(message, "ctMax"))
                 if (!$util.isInteger(message.ctMax))
                     return "ctMax: integer expected";
-            if (message.online != null && message.hasOwnProperty("online"))
+            if (message.online != null && Object.hasOwnProperty.call(message, "online"))
                 if (typeof message.online !== "boolean")
                     return "online: boolean expected";
-            if (message.power != null && message.hasOwnProperty("power"))
+            if (message.power != null && Object.hasOwnProperty.call(message, "power"))
                 if (typeof message.power !== "boolean")
                     return "power: boolean expected";
-            if (message.brightness != null && message.hasOwnProperty("brightness"))
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
                 if (!$util.isInteger(message.brightness))
                     return "brightness: integer expected";
-            if (message.ct != null && message.hasOwnProperty("ct"))
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
                 if (!$util.isInteger(message.ct))
                     return "ct: integer expected";
-            if (message.error != null && message.hasOwnProperty("error"))
+            if (message.error != null && Object.hasOwnProperty.call(message, "error"))
                 if (!$util.isString(message.error))
                     return "error: string expected";
             return null;
@@ -49858,6 +49877,8 @@ export const home_lights = $root.home_lights = (() => {
         Lamp.fromObject = function fromObject(object, long) {
             if (object instanceof $root.home_lights.Lamp)
                 return object;
+            if (!$util.isObject(object))
+                throw TypeError(".home_lights.Lamp: object expected");
             if (long === undefined)
                 long = 0;
             if (long > $util.recursionLimit)
@@ -49897,9 +49918,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.IConversionOptions} [options] Conversion options
          * @returns {Object.<string,*>} Plain object
          */
-        Lamp.toObject = function toObject(message, options) {
+        Lamp.toObject = function toObject(message, options, q) {
             if (!options)
                 options = {};
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             let object = {};
             if (options.defaults) {
                 object.id = "";
@@ -49914,27 +49939,27 @@ export const home_lights = $root.home_lights = (() => {
                 object.ct = 0;
                 object.error = "";
             }
-            if (message.id != null && message.hasOwnProperty("id"))
+            if (message.id != null && Object.hasOwnProperty.call(message, "id"))
                 object.id = message.id;
-            if (message.name != null && message.hasOwnProperty("name"))
+            if (message.name != null && Object.hasOwnProperty.call(message, "name"))
                 object.name = message.name;
-            if (message.room != null && message.hasOwnProperty("room"))
+            if (message.room != null && Object.hasOwnProperty.call(message, "room"))
                 object.room = message.room;
-            if (message.model != null && message.hasOwnProperty("model"))
+            if (message.model != null && Object.hasOwnProperty.call(message, "model"))
                 object.model = message.model;
-            if (message.ctMin != null && message.hasOwnProperty("ctMin"))
+            if (message.ctMin != null && Object.hasOwnProperty.call(message, "ctMin"))
                 object.ctMin = message.ctMin;
-            if (message.ctMax != null && message.hasOwnProperty("ctMax"))
+            if (message.ctMax != null && Object.hasOwnProperty.call(message, "ctMax"))
                 object.ctMax = message.ctMax;
-            if (message.online != null && message.hasOwnProperty("online"))
+            if (message.online != null && Object.hasOwnProperty.call(message, "online"))
                 object.online = message.online;
-            if (message.power != null && message.hasOwnProperty("power"))
+            if (message.power != null && Object.hasOwnProperty.call(message, "power"))
                 object.power = message.power;
-            if (message.brightness != null && message.hasOwnProperty("brightness"))
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
                 object.brightness = message.brightness;
-            if (message.ct != null && message.hasOwnProperty("ct"))
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
                 object.ct = message.ct;
-            if (message.error != null && message.hasOwnProperty("error"))
+            if (message.error != null && Object.hasOwnProperty.call(message, "error"))
                 object.error = message.error;
             return object;
         };
@@ -50048,9 +50073,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.Writer} [writer] Writer to encode to
          * @returns {$protobuf.Writer} Writer
          */
-        Preset.encode = function encode(message, writer) {
+        Preset.encode = function encode(message, writer, q) {
             if (!writer)
                 writer = $Writer.create();
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             if (message.id != null && Object.hasOwnProperty.call(message, "id"))
                 writer.uint32(/* id 1, wireType 2 =*/10).string(message.id);
             if (message.name != null && Object.hasOwnProperty.call(message, "name"))
@@ -50072,7 +50101,7 @@ export const home_lights = $root.home_lights = (() => {
          * @returns {$protobuf.Writer} Writer
          */
         Preset.encodeDelimited = function encodeDelimited(message, writer) {
-            return this.encode(message, writer).ldelim();
+            return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
         };
 
         /**
@@ -50093,7 +50122,17 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $Reader.recursionLimit)
                 throw Error("maximum nesting depth exceeded");
-            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.Preset();
+            let end, message;
+            if (length === undefined)
+                end = reader.len;
+            else {
+                end = reader.pos + length;
+                if (end > reader.len)
+                    throw RangeError("index out of range");
+                length = reader.len;
+                reader.len = end;
+            }
+            message = new $root.home_lights.Preset();
             while (reader.pos < end) {
                 let tag = reader.uint32();
                 if (tag === error)
@@ -50119,6 +50158,11 @@ export const home_lights = $root.home_lights = (() => {
                     reader.skipType(tag & 7, long);
                     break;
                 }
+            }
+            if (length !== undefined) {
+                if (reader.pos !== end)
+                    throw RangeError("index out of range");
+                reader.len = length;
             }
             return message;
         };
@@ -50154,16 +50198,16 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $util.recursionLimit)
                 return "maximum nesting depth exceeded";
-            if (message.id != null && message.hasOwnProperty("id"))
+            if (message.id != null && Object.hasOwnProperty.call(message, "id"))
                 if (!$util.isString(message.id))
                     return "id: string expected";
-            if (message.name != null && message.hasOwnProperty("name"))
+            if (message.name != null && Object.hasOwnProperty.call(message, "name"))
                 if (!$util.isString(message.name))
                     return "name: string expected";
-            if (message.brightness != null && message.hasOwnProperty("brightness"))
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
                 if (!$util.isInteger(message.brightness))
                     return "brightness: integer expected";
-            if (message.ct != null && message.hasOwnProperty("ct"))
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
                 if (!$util.isInteger(message.ct))
                     return "ct: integer expected";
             return null;
@@ -50180,6 +50224,8 @@ export const home_lights = $root.home_lights = (() => {
         Preset.fromObject = function fromObject(object, long) {
             if (object instanceof $root.home_lights.Preset)
                 return object;
+            if (!$util.isObject(object))
+                throw TypeError(".home_lights.Preset: object expected");
             if (long === undefined)
                 long = 0;
             if (long > $util.recursionLimit)
@@ -50205,9 +50251,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.IConversionOptions} [options] Conversion options
          * @returns {Object.<string,*>} Plain object
          */
-        Preset.toObject = function toObject(message, options) {
+        Preset.toObject = function toObject(message, options, q) {
             if (!options)
                 options = {};
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             let object = {};
             if (options.defaults) {
                 object.id = "";
@@ -50215,13 +50265,13 @@ export const home_lights = $root.home_lights = (() => {
                 object.brightness = 0;
                 object.ct = 0;
             }
-            if (message.id != null && message.hasOwnProperty("id"))
+            if (message.id != null && Object.hasOwnProperty.call(message, "id"))
                 object.id = message.id;
-            if (message.name != null && message.hasOwnProperty("name"))
+            if (message.name != null && Object.hasOwnProperty.call(message, "name"))
                 object.name = message.name;
-            if (message.brightness != null && message.hasOwnProperty("brightness"))
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
                 object.brightness = message.brightness;
-            if (message.ct != null && message.hasOwnProperty("ct"))
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
                 object.ct = message.ct;
             return object;
         };
@@ -50344,9 +50394,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.Writer} [writer] Writer to encode to
          * @returns {$protobuf.Writer} Writer
          */
-        SetLamp.encode = function encode(message, writer) {
+        SetLamp.encode = function encode(message, writer, q) {
             if (!writer)
                 writer = $Writer.create();
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             if (message.power != null && Object.hasOwnProperty.call(message, "power"))
                 writer.uint32(/* id 1, wireType 0 =*/8).int32(message.power);
             if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
@@ -50366,7 +50420,7 @@ export const home_lights = $root.home_lights = (() => {
          * @returns {$protobuf.Writer} Writer
          */
         SetLamp.encodeDelimited = function encodeDelimited(message, writer) {
-            return this.encode(message, writer).ldelim();
+            return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
         };
 
         /**
@@ -50387,7 +50441,17 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $Reader.recursionLimit)
                 throw Error("maximum nesting depth exceeded");
-            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.SetLamp();
+            let end, message;
+            if (length === undefined)
+                end = reader.len;
+            else {
+                end = reader.pos + length;
+                if (end > reader.len)
+                    throw RangeError("index out of range");
+                length = reader.len;
+                reader.len = end;
+            }
+            message = new $root.home_lights.SetLamp();
             while (reader.pos < end) {
                 let tag = reader.uint32();
                 if (tag === error)
@@ -50409,6 +50473,11 @@ export const home_lights = $root.home_lights = (() => {
                     reader.skipType(tag & 7, long);
                     break;
                 }
+            }
+            if (length !== undefined) {
+                if (reader.pos !== end)
+                    throw RangeError("index out of range");
+                reader.len = length;
             }
             return message;
         };
@@ -50444,7 +50513,7 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $util.recursionLimit)
                 return "maximum nesting depth exceeded";
-            if (message.power != null && message.hasOwnProperty("power"))
+            if (message.power != null && Object.hasOwnProperty.call(message, "power"))
                 switch (message.power) {
                 default:
                     return "power: enum value expected";
@@ -50454,10 +50523,10 @@ export const home_lights = $root.home_lights = (() => {
                 case 3:
                     break;
                 }
-            if (message.brightness != null && message.hasOwnProperty("brightness"))
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
                 if (!$util.isInteger(message.brightness))
                     return "brightness: integer expected";
-            if (message.ct != null && message.hasOwnProperty("ct"))
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
                 if (!$util.isInteger(message.ct))
                     return "ct: integer expected";
             return null;
@@ -50474,6 +50543,8 @@ export const home_lights = $root.home_lights = (() => {
         SetLamp.fromObject = function fromObject(object, long) {
             if (object instanceof $root.home_lights.SetLamp)
                 return object;
+            if (!$util.isObject(object))
+                throw TypeError(".home_lights.SetLamp: object expected");
             if (long === undefined)
                 long = 0;
             if (long > $util.recursionLimit)
@@ -50519,20 +50590,24 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.IConversionOptions} [options] Conversion options
          * @returns {Object.<string,*>} Plain object
          */
-        SetLamp.toObject = function toObject(message, options) {
+        SetLamp.toObject = function toObject(message, options, q) {
             if (!options)
                 options = {};
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             let object = {};
             if (options.defaults) {
                 object.power = options.enums === String ? "POWER_CHANGE_KEEP" : 0;
                 object.brightness = 0;
                 object.ct = 0;
             }
-            if (message.power != null && message.hasOwnProperty("power"))
+            if (message.power != null && Object.hasOwnProperty.call(message, "power"))
                 object.power = options.enums === String ? $root.home_lights.PowerChange[message.power] === undefined ? message.power : $root.home_lights.PowerChange[message.power] : message.power;
-            if (message.brightness != null && message.hasOwnProperty("brightness"))
+            if (message.brightness != null && Object.hasOwnProperty.call(message, "brightness"))
                 object.brightness = message.brightness;
-            if (message.ct != null && message.hasOwnProperty("ct"))
+            if (message.ct != null && Object.hasOwnProperty.call(message, "ct"))
                 object.ct = message.ct;
             return object;
         };
@@ -50619,9 +50694,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.Writer} [writer] Writer to encode to
          * @returns {$protobuf.Writer} Writer
          */
-        ApplyPreset.encode = function encode(message, writer) {
+        ApplyPreset.encode = function encode(message, writer, q) {
             if (!writer)
                 writer = $Writer.create();
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             if (message.presetId != null && Object.hasOwnProperty.call(message, "presetId"))
                 writer.uint32(/* id 1, wireType 2 =*/10).string(message.presetId);
             return writer;
@@ -50637,7 +50716,7 @@ export const home_lights = $root.home_lights = (() => {
          * @returns {$protobuf.Writer} Writer
          */
         ApplyPreset.encodeDelimited = function encodeDelimited(message, writer) {
-            return this.encode(message, writer).ldelim();
+            return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
         };
 
         /**
@@ -50658,7 +50737,17 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $Reader.recursionLimit)
                 throw Error("maximum nesting depth exceeded");
-            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.ApplyPreset();
+            let end, message;
+            if (length === undefined)
+                end = reader.len;
+            else {
+                end = reader.pos + length;
+                if (end > reader.len)
+                    throw RangeError("index out of range");
+                length = reader.len;
+                reader.len = end;
+            }
+            message = new $root.home_lights.ApplyPreset();
             while (reader.pos < end) {
                 let tag = reader.uint32();
                 if (tag === error)
@@ -50672,6 +50761,11 @@ export const home_lights = $root.home_lights = (() => {
                     reader.skipType(tag & 7, long);
                     break;
                 }
+            }
+            if (length !== undefined) {
+                if (reader.pos !== end)
+                    throw RangeError("index out of range");
+                reader.len = length;
             }
             return message;
         };
@@ -50707,7 +50801,7 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $util.recursionLimit)
                 return "maximum nesting depth exceeded";
-            if (message.presetId != null && message.hasOwnProperty("presetId"))
+            if (message.presetId != null && Object.hasOwnProperty.call(message, "presetId"))
                 if (!$util.isString(message.presetId))
                     return "presetId: string expected";
             return null;
@@ -50724,6 +50818,8 @@ export const home_lights = $root.home_lights = (() => {
         ApplyPreset.fromObject = function fromObject(object, long) {
             if (object instanceof $root.home_lights.ApplyPreset)
                 return object;
+            if (!$util.isObject(object))
+                throw TypeError(".home_lights.ApplyPreset: object expected");
             if (long === undefined)
                 long = 0;
             if (long > $util.recursionLimit)
@@ -50743,13 +50839,17 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.IConversionOptions} [options] Conversion options
          * @returns {Object.<string,*>} Plain object
          */
-        ApplyPreset.toObject = function toObject(message, options) {
+        ApplyPreset.toObject = function toObject(message, options, q) {
             if (!options)
                 options = {};
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             let object = {};
             if (options.defaults)
                 object.presetId = "";
-            if (message.presetId != null && message.hasOwnProperty("presetId"))
+            if (message.presetId != null && Object.hasOwnProperty.call(message, "presetId"))
                 object.presetId = message.presetId;
             return object;
         };
@@ -50854,15 +50954,19 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.Writer} [writer] Writer to encode to
          * @returns {$protobuf.Writer} Writer
          */
-        Command.encode = function encode(message, writer) {
+        Command.encode = function encode(message, writer, q) {
             if (!writer)
                 writer = $Writer.create();
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             if (message.lampId != null && Object.hasOwnProperty.call(message, "lampId"))
                 writer.uint32(/* id 1, wireType 2 =*/10).string(message.lampId);
             if (message.set != null && Object.hasOwnProperty.call(message, "set"))
-                $root.home_lights.SetLamp.encode(message.set, writer.uint32(/* id 10, wireType 2 =*/82).fork()).ldelim();
+                $root.home_lights.SetLamp.encode(message.set, writer.uint32(/* id 10, wireType 2 =*/82).fork(), q + 1).ldelim();
             if (message.preset != null && Object.hasOwnProperty.call(message, "preset"))
-                $root.home_lights.ApplyPreset.encode(message.preset, writer.uint32(/* id 11, wireType 2 =*/90).fork()).ldelim();
+                $root.home_lights.ApplyPreset.encode(message.preset, writer.uint32(/* id 11, wireType 2 =*/90).fork(), q + 1).ldelim();
             return writer;
         };
 
@@ -50876,7 +50980,7 @@ export const home_lights = $root.home_lights = (() => {
          * @returns {$protobuf.Writer} Writer
          */
         Command.encodeDelimited = function encodeDelimited(message, writer) {
-            return this.encode(message, writer).ldelim();
+            return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
         };
 
         /**
@@ -50897,7 +51001,17 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $Reader.recursionLimit)
                 throw Error("maximum nesting depth exceeded");
-            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.Command();
+            let end, message;
+            if (length === undefined)
+                end = reader.len;
+            else {
+                end = reader.pos + length;
+                if (end > reader.len)
+                    throw RangeError("index out of range");
+                length = reader.len;
+                reader.len = end;
+            }
+            message = new $root.home_lights.Command();
             while (reader.pos < end) {
                 let tag = reader.uint32();
                 if (tag === error)
@@ -50919,6 +51033,11 @@ export const home_lights = $root.home_lights = (() => {
                     reader.skipType(tag & 7, long);
                     break;
                 }
+            }
+            if (length !== undefined) {
+                if (reader.pos !== end)
+                    throw RangeError("index out of range");
+                reader.len = length;
             }
             return message;
         };
@@ -50954,15 +51073,15 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $util.recursionLimit)
                 return "maximum nesting depth exceeded";
-            if (message.lampId != null && message.hasOwnProperty("lampId"))
+            if (message.lampId != null && Object.hasOwnProperty.call(message, "lampId"))
                 if (!$util.isString(message.lampId))
                     return "lampId: string expected";
-            if (message.set != null && message.hasOwnProperty("set")) {
+            if (message.set != null && Object.hasOwnProperty.call(message, "set")) {
                 let error = $root.home_lights.SetLamp.verify(message.set, long + 1);
                 if (error)
                     return "set." + error;
             }
-            if (message.preset != null && message.hasOwnProperty("preset")) {
+            if (message.preset != null && Object.hasOwnProperty.call(message, "preset")) {
                 let error = $root.home_lights.ApplyPreset.verify(message.preset, long + 1);
                 if (error)
                     return "preset." + error;
@@ -50981,6 +51100,8 @@ export const home_lights = $root.home_lights = (() => {
         Command.fromObject = function fromObject(object, long) {
             if (object instanceof $root.home_lights.Command)
                 return object;
+            if (!$util.isObject(object))
+                throw TypeError(".home_lights.Command: object expected");
             if (long === undefined)
                 long = 0;
             if (long > $util.recursionLimit)
@@ -50989,12 +51110,12 @@ export const home_lights = $root.home_lights = (() => {
             if (object.lampId != null)
                 message.lampId = String(object.lampId);
             if (object.set != null) {
-                if (typeof object.set !== "object")
+                if (!$util.isObject(object.set))
                     throw TypeError(".home_lights.Command.set: object expected");
                 message.set = $root.home_lights.SetLamp.fromObject(object.set, long + 1);
             }
             if (object.preset != null) {
-                if (typeof object.preset !== "object")
+                if (!$util.isObject(object.preset))
                     throw TypeError(".home_lights.Command.preset: object expected");
                 message.preset = $root.home_lights.ApplyPreset.fromObject(object.preset, long + 1);
             }
@@ -51010,21 +51131,25 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.IConversionOptions} [options] Conversion options
          * @returns {Object.<string,*>} Plain object
          */
-        Command.toObject = function toObject(message, options) {
+        Command.toObject = function toObject(message, options, q) {
             if (!options)
                 options = {};
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             let object = {};
             if (options.defaults) {
                 object.lampId = "";
                 object.set = null;
                 object.preset = null;
             }
-            if (message.lampId != null && message.hasOwnProperty("lampId"))
+            if (message.lampId != null && Object.hasOwnProperty.call(message, "lampId"))
                 object.lampId = message.lampId;
-            if (message.set != null && message.hasOwnProperty("set"))
-                object.set = $root.home_lights.SetLamp.toObject(message.set, options);
-            if (message.preset != null && message.hasOwnProperty("preset"))
-                object.preset = $root.home_lights.ApplyPreset.toObject(message.preset, options);
+            if (message.set != null && Object.hasOwnProperty.call(message, "set"))
+                object.set = $root.home_lights.SetLamp.toObject(message.set, options, q + 1);
+            if (message.preset != null && Object.hasOwnProperty.call(message, "preset"))
+                object.preset = $root.home_lights.ApplyPreset.toObject(message.preset, options, q + 1);
             return object;
         };
 
@@ -51146,9 +51271,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.Writer} [writer] Writer to encode to
          * @returns {$protobuf.Writer} Writer
          */
-        TxEnvelope.encode = function encode(message, writer) {
+        TxEnvelope.encode = function encode(message, writer, q) {
             if (!writer)
                 writer = $Writer.create();
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             if (message.monotonicStampNs != null && Object.hasOwnProperty.call(message, "monotonicStampNs"))
                 writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.monotonicStampNs);
             if (message.localStampNs != null && Object.hasOwnProperty.call(message, "localStampNs"))
@@ -51158,7 +51287,7 @@ export const home_lights = $root.home_lights = (() => {
             if (message.commandId != null && Object.hasOwnProperty.call(message, "commandId"))
                 writer.uint32(/* id 4, wireType 2 =*/34).bytes(message.commandId);
             if (message.command != null && Object.hasOwnProperty.call(message, "command"))
-                $root.home_lights.Command.encode(message.command, writer.uint32(/* id 10, wireType 2 =*/82).fork()).ldelim();
+                $root.home_lights.Command.encode(message.command, writer.uint32(/* id 10, wireType 2 =*/82).fork(), q + 1).ldelim();
             return writer;
         };
 
@@ -51172,7 +51301,7 @@ export const home_lights = $root.home_lights = (() => {
          * @returns {$protobuf.Writer} Writer
          */
         TxEnvelope.encodeDelimited = function encodeDelimited(message, writer) {
-            return this.encode(message, writer).ldelim();
+            return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
         };
 
         /**
@@ -51193,7 +51322,17 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $Reader.recursionLimit)
                 throw Error("maximum nesting depth exceeded");
-            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.TxEnvelope();
+            let end, message;
+            if (length === undefined)
+                end = reader.len;
+            else {
+                end = reader.pos + length;
+                if (end > reader.len)
+                    throw RangeError("index out of range");
+                length = reader.len;
+                reader.len = end;
+            }
+            message = new $root.home_lights.TxEnvelope();
             while (reader.pos < end) {
                 let tag = reader.uint32();
                 if (tag === error)
@@ -51223,6 +51362,11 @@ export const home_lights = $root.home_lights = (() => {
                     reader.skipType(tag & 7, long);
                     break;
                 }
+            }
+            if (length !== undefined) {
+                if (reader.pos !== end)
+                    throw RangeError("index out of range");
+                reader.len = length;
             }
             return message;
         };
@@ -51258,19 +51402,19 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $util.recursionLimit)
                 return "maximum nesting depth exceeded";
-            if (message.monotonicStampNs != null && message.hasOwnProperty("monotonicStampNs"))
+            if (message.monotonicStampNs != null && Object.hasOwnProperty.call(message, "monotonicStampNs"))
                 if (!$util.isInteger(message.monotonicStampNs) && !(message.monotonicStampNs && $util.isInteger(message.monotonicStampNs.low) && $util.isInteger(message.monotonicStampNs.high)))
                     return "monotonicStampNs: integer|Long expected";
-            if (message.localStampNs != null && message.hasOwnProperty("localStampNs"))
+            if (message.localStampNs != null && Object.hasOwnProperty.call(message, "localStampNs"))
                 if (!$util.isInteger(message.localStampNs) && !(message.localStampNs && $util.isInteger(message.localStampNs.low) && $util.isInteger(message.localStampNs.high)))
                     return "localStampNs: integer|Long expected";
-            if (message.appStartId != null && message.hasOwnProperty("appStartId"))
+            if (message.appStartId != null && Object.hasOwnProperty.call(message, "appStartId"))
                 if (!$util.isInteger(message.appStartId) && !(message.appStartId && $util.isInteger(message.appStartId.low) && $util.isInteger(message.appStartId.high)))
                     return "appStartId: integer|Long expected";
-            if (message.commandId != null && message.hasOwnProperty("commandId"))
+            if (message.commandId != null && Object.hasOwnProperty.call(message, "commandId"))
                 if (!(message.commandId && typeof message.commandId.length === "number" || $util.isString(message.commandId)))
                     return "commandId: buffer expected";
-            if (message.command != null && message.hasOwnProperty("command")) {
+            if (message.command != null && Object.hasOwnProperty.call(message, "command")) {
                 let error = $root.home_lights.Command.verify(message.command, long + 1);
                 if (error)
                     return "command." + error;
@@ -51289,6 +51433,8 @@ export const home_lights = $root.home_lights = (() => {
         TxEnvelope.fromObject = function fromObject(object, long) {
             if (object instanceof $root.home_lights.TxEnvelope)
                 return object;
+            if (!$util.isObject(object))
+                throw TypeError(".home_lights.TxEnvelope: object expected");
             if (long === undefined)
                 long = 0;
             if (long > $util.recursionLimit)
@@ -51296,7 +51442,7 @@ export const home_lights = $root.home_lights = (() => {
             let message = new $root.home_lights.TxEnvelope();
             if (object.monotonicStampNs != null)
                 if ($util.Long)
-                    (message.monotonicStampNs = $util.Long.fromValue(object.monotonicStampNs)).unsigned = true;
+                    message.monotonicStampNs = $util.Long.fromValue(object.monotonicStampNs, true);
                 else if (typeof object.monotonicStampNs === "string")
                     message.monotonicStampNs = parseInt(object.monotonicStampNs, 10);
                 else if (typeof object.monotonicStampNs === "number")
@@ -51305,7 +51451,7 @@ export const home_lights = $root.home_lights = (() => {
                     message.monotonicStampNs = new $util.LongBits(object.monotonicStampNs.low >>> 0, object.monotonicStampNs.high >>> 0).toNumber(true);
             if (object.localStampNs != null)
                 if ($util.Long)
-                    (message.localStampNs = $util.Long.fromValue(object.localStampNs)).unsigned = true;
+                    message.localStampNs = $util.Long.fromValue(object.localStampNs, true);
                 else if (typeof object.localStampNs === "string")
                     message.localStampNs = parseInt(object.localStampNs, 10);
                 else if (typeof object.localStampNs === "number")
@@ -51314,7 +51460,7 @@ export const home_lights = $root.home_lights = (() => {
                     message.localStampNs = new $util.LongBits(object.localStampNs.low >>> 0, object.localStampNs.high >>> 0).toNumber(true);
             if (object.appStartId != null)
                 if ($util.Long)
-                    (message.appStartId = $util.Long.fromValue(object.appStartId)).unsigned = true;
+                    message.appStartId = $util.Long.fromValue(object.appStartId, true);
                 else if (typeof object.appStartId === "string")
                     message.appStartId = parseInt(object.appStartId, 10);
                 else if (typeof object.appStartId === "number")
@@ -51327,7 +51473,7 @@ export const home_lights = $root.home_lights = (() => {
                 else if (object.commandId.length >= 0)
                     message.commandId = object.commandId;
             if (object.command != null) {
-                if (typeof object.command !== "object")
+                if (!$util.isObject(object.command))
                     throw TypeError(".home_lights.TxEnvelope.command: object expected");
                 message.command = $root.home_lights.Command.fromObject(object.command, long + 1);
             }
@@ -51343,26 +51489,30 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.IConversionOptions} [options] Conversion options
          * @returns {Object.<string,*>} Plain object
          */
-        TxEnvelope.toObject = function toObject(message, options) {
+        TxEnvelope.toObject = function toObject(message, options, q) {
             if (!options)
                 options = {};
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             let object = {};
             if (options.defaults) {
                 if ($util.Long) {
                     let long = new $util.Long(0, 0, true);
-                    object.monotonicStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                    object.monotonicStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : typeof BigInt !== "undefined" && options.longs === BigInt ? long.toBigInt() : long;
                 } else
-                    object.monotonicStampNs = options.longs === String ? "0" : 0;
+                    object.monotonicStampNs = options.longs === String ? "0" : typeof BigInt !== "undefined" && options.longs === BigInt ? BigInt("0") : 0;
                 if ($util.Long) {
                     let long = new $util.Long(0, 0, true);
-                    object.localStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                    object.localStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : typeof BigInt !== "undefined" && options.longs === BigInt ? long.toBigInt() : long;
                 } else
-                    object.localStampNs = options.longs === String ? "0" : 0;
+                    object.localStampNs = options.longs === String ? "0" : typeof BigInt !== "undefined" && options.longs === BigInt ? BigInt("0") : 0;
                 if ($util.Long) {
                     let long = new $util.Long(0, 0, true);
-                    object.appStartId = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                    object.appStartId = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : typeof BigInt !== "undefined" && options.longs === BigInt ? long.toBigInt() : long;
                 } else
-                    object.appStartId = options.longs === String ? "0" : 0;
+                    object.appStartId = options.longs === String ? "0" : typeof BigInt !== "undefined" && options.longs === BigInt ? BigInt("0") : 0;
                 if (options.bytes === String)
                     object.commandId = "";
                 else {
@@ -51372,25 +51522,31 @@ export const home_lights = $root.home_lights = (() => {
                 }
                 object.command = null;
             }
-            if (message.monotonicStampNs != null && message.hasOwnProperty("monotonicStampNs"))
-                if (typeof message.monotonicStampNs === "number")
+            if (message.monotonicStampNs != null && Object.hasOwnProperty.call(message, "monotonicStampNs"))
+                if (typeof BigInt !== "undefined" && options.longs === BigInt)
+                    object.monotonicStampNs = typeof message.monotonicStampNs === "number" ? BigInt(message.monotonicStampNs) : $util.Long.fromBits(message.monotonicStampNs.low >>> 0, message.monotonicStampNs.high >>> 0, true).toBigInt();
+                else if (typeof message.monotonicStampNs === "number")
                     object.monotonicStampNs = options.longs === String ? String(message.monotonicStampNs) : message.monotonicStampNs;
                 else
                     object.monotonicStampNs = options.longs === String ? $util.Long.prototype.toString.call(message.monotonicStampNs) : options.longs === Number ? new $util.LongBits(message.monotonicStampNs.low >>> 0, message.monotonicStampNs.high >>> 0).toNumber(true) : message.monotonicStampNs;
-            if (message.localStampNs != null && message.hasOwnProperty("localStampNs"))
-                if (typeof message.localStampNs === "number")
+            if (message.localStampNs != null && Object.hasOwnProperty.call(message, "localStampNs"))
+                if (typeof BigInt !== "undefined" && options.longs === BigInt)
+                    object.localStampNs = typeof message.localStampNs === "number" ? BigInt(message.localStampNs) : $util.Long.fromBits(message.localStampNs.low >>> 0, message.localStampNs.high >>> 0, true).toBigInt();
+                else if (typeof message.localStampNs === "number")
                     object.localStampNs = options.longs === String ? String(message.localStampNs) : message.localStampNs;
                 else
                     object.localStampNs = options.longs === String ? $util.Long.prototype.toString.call(message.localStampNs) : options.longs === Number ? new $util.LongBits(message.localStampNs.low >>> 0, message.localStampNs.high >>> 0).toNumber(true) : message.localStampNs;
-            if (message.appStartId != null && message.hasOwnProperty("appStartId"))
-                if (typeof message.appStartId === "number")
+            if (message.appStartId != null && Object.hasOwnProperty.call(message, "appStartId"))
+                if (typeof BigInt !== "undefined" && options.longs === BigInt)
+                    object.appStartId = typeof message.appStartId === "number" ? BigInt(message.appStartId) : $util.Long.fromBits(message.appStartId.low >>> 0, message.appStartId.high >>> 0, true).toBigInt();
+                else if (typeof message.appStartId === "number")
                     object.appStartId = options.longs === String ? String(message.appStartId) : message.appStartId;
                 else
                     object.appStartId = options.longs === String ? $util.Long.prototype.toString.call(message.appStartId) : options.longs === Number ? new $util.LongBits(message.appStartId.low >>> 0, message.appStartId.high >>> 0).toNumber(true) : message.appStartId;
-            if (message.commandId != null && message.hasOwnProperty("commandId"))
+            if (message.commandId != null && Object.hasOwnProperty.call(message, "commandId"))
                 object.commandId = options.bytes === String ? $util.base64.encode(message.commandId, 0, message.commandId.length) : options.bytes === Array ? Array.prototype.slice.call(message.commandId) : message.commandId;
-            if (message.command != null && message.hasOwnProperty("command"))
-                object.command = $root.home_lights.Command.toObject(message.command, options);
+            if (message.command != null && Object.hasOwnProperty.call(message, "command"))
+                object.command = $root.home_lights.Command.toObject(message.command, options, q + 1);
             return object;
         };
 
@@ -51559,9 +51715,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.Writer} [writer] Writer to encode to
          * @returns {$protobuf.Writer} Writer
          */
-        RxEnvelope.encode = function encode(message, writer) {
+        RxEnvelope.encode = function encode(message, writer, q) {
             if (!writer)
                 writer = $Writer.create();
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             if (message.monotonicStampNs != null && Object.hasOwnProperty.call(message, "monotonicStampNs"))
                 writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.monotonicStampNs);
             if (message.localStampNs != null && Object.hasOwnProperty.call(message, "localStampNs"))
@@ -51576,12 +51736,12 @@ export const home_lights = $root.home_lights = (() => {
                 writer.uint32(/* id 12, wireType 0 =*/96).bool(message.serviceOnline);
             if (message.lamps != null && message.lamps.length)
                 for (let i = 0; i < message.lamps.length; ++i)
-                    $root.home_lights.Lamp.encode(message.lamps[i], writer.uint32(/* id 13, wireType 2 =*/106).fork()).ldelim();
+                    $root.home_lights.Lamp.encode(message.lamps[i], writer.uint32(/* id 13, wireType 2 =*/106).fork(), q + 1).ldelim();
             if (message.presets != null && message.presets.length)
                 for (let i = 0; i < message.presets.length; ++i)
-                    $root.home_lights.Preset.encode(message.presets[i], writer.uint32(/* id 14, wireType 2 =*/114).fork()).ldelim();
+                    $root.home_lights.Preset.encode(message.presets[i], writer.uint32(/* id 14, wireType 2 =*/114).fork(), q + 1).ldelim();
             if (message.command != null && Object.hasOwnProperty.call(message, "command"))
-                $root.home_lights.TxEnvelope.encode(message.command, writer.uint32(/* id 20, wireType 2 =*/162).fork()).ldelim();
+                $root.home_lights.TxEnvelope.encode(message.command, writer.uint32(/* id 20, wireType 2 =*/162).fork(), q + 1).ldelim();
             if (message.error != null && Object.hasOwnProperty.call(message, "error"))
                 writer.uint32(/* id 50, wireType 2 =*/402).string(message.error);
             return writer;
@@ -51597,7 +51757,7 @@ export const home_lights = $root.home_lights = (() => {
          * @returns {$protobuf.Writer} Writer
          */
         RxEnvelope.encodeDelimited = function encodeDelimited(message, writer) {
-            return this.encode(message, writer).ldelim();
+            return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
         };
 
         /**
@@ -51618,7 +51778,17 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $Reader.recursionLimit)
                 throw Error("maximum nesting depth exceeded");
-            let end = length === undefined ? reader.len : reader.pos + length, message = new $root.home_lights.RxEnvelope();
+            let end, message;
+            if (length === undefined)
+                end = reader.len;
+            else {
+                end = reader.pos + length;
+                if (end > reader.len)
+                    throw RangeError("index out of range");
+                length = reader.len;
+                reader.len = end;
+            }
+            message = new $root.home_lights.RxEnvelope();
             while (reader.pos < end) {
                 let tag = reader.uint32();
                 if (tag === error)
@@ -51673,6 +51843,11 @@ export const home_lights = $root.home_lights = (() => {
                     break;
                 }
             }
+            if (length !== undefined) {
+                if (reader.pos !== end)
+                    throw RangeError("index out of range");
+                reader.len = length;
+            }
             return message;
         };
 
@@ -51707,16 +51882,16 @@ export const home_lights = $root.home_lights = (() => {
                 long = 0;
             if (long > $util.recursionLimit)
                 return "maximum nesting depth exceeded";
-            if (message.monotonicStampNs != null && message.hasOwnProperty("monotonicStampNs"))
+            if (message.monotonicStampNs != null && Object.hasOwnProperty.call(message, "monotonicStampNs"))
                 if (!$util.isInteger(message.monotonicStampNs) && !(message.monotonicStampNs && $util.isInteger(message.monotonicStampNs.low) && $util.isInteger(message.monotonicStampNs.high)))
                     return "monotonicStampNs: integer|Long expected";
-            if (message.localStampNs != null && message.hasOwnProperty("localStampNs"))
+            if (message.localStampNs != null && Object.hasOwnProperty.call(message, "localStampNs"))
                 if (!$util.isInteger(message.localStampNs) && !(message.localStampNs && $util.isInteger(message.localStampNs.low) && $util.isInteger(message.localStampNs.high)))
                     return "localStampNs: integer|Long expected";
-            if (message.appStartId != null && message.hasOwnProperty("appStartId"))
+            if (message.appStartId != null && Object.hasOwnProperty.call(message, "appStartId"))
                 if (!$util.isInteger(message.appStartId) && !(message.appStartId && $util.isInteger(message.appStartId.low) && $util.isInteger(message.appStartId.high)))
                     return "appStartId: integer|Long expected";
-            if (message.signalType != null && message.hasOwnProperty("signalType"))
+            if (message.signalType != null && Object.hasOwnProperty.call(message, "signalType"))
                 switch (message.signalType) {
                 default:
                     return "signalType: enum value expected";
@@ -51729,13 +51904,13 @@ export const home_lights = $root.home_lights = (() => {
                 case 6:
                     break;
                 }
-            if (message.serviceUrl != null && message.hasOwnProperty("serviceUrl"))
+            if (message.serviceUrl != null && Object.hasOwnProperty.call(message, "serviceUrl"))
                 if (!$util.isString(message.serviceUrl))
                     return "serviceUrl: string expected";
-            if (message.serviceOnline != null && message.hasOwnProperty("serviceOnline"))
+            if (message.serviceOnline != null && Object.hasOwnProperty.call(message, "serviceOnline"))
                 if (typeof message.serviceOnline !== "boolean")
                     return "serviceOnline: boolean expected";
-            if (message.lamps != null && message.hasOwnProperty("lamps")) {
+            if (message.lamps != null && Object.hasOwnProperty.call(message, "lamps")) {
                 if (!Array.isArray(message.lamps))
                     return "lamps: array expected";
                 for (let i = 0; i < message.lamps.length; ++i) {
@@ -51744,7 +51919,7 @@ export const home_lights = $root.home_lights = (() => {
                         return "lamps." + error;
                 }
             }
-            if (message.presets != null && message.hasOwnProperty("presets")) {
+            if (message.presets != null && Object.hasOwnProperty.call(message, "presets")) {
                 if (!Array.isArray(message.presets))
                     return "presets: array expected";
                 for (let i = 0; i < message.presets.length; ++i) {
@@ -51753,12 +51928,12 @@ export const home_lights = $root.home_lights = (() => {
                         return "presets." + error;
                 }
             }
-            if (message.command != null && message.hasOwnProperty("command")) {
+            if (message.command != null && Object.hasOwnProperty.call(message, "command")) {
                 let error = $root.home_lights.TxEnvelope.verify(message.command, long + 1);
                 if (error)
                     return "command." + error;
             }
-            if (message.error != null && message.hasOwnProperty("error"))
+            if (message.error != null && Object.hasOwnProperty.call(message, "error"))
                 if (!$util.isString(message.error))
                     return "error: string expected";
             return null;
@@ -51775,6 +51950,8 @@ export const home_lights = $root.home_lights = (() => {
         RxEnvelope.fromObject = function fromObject(object, long) {
             if (object instanceof $root.home_lights.RxEnvelope)
                 return object;
+            if (!$util.isObject(object))
+                throw TypeError(".home_lights.RxEnvelope: object expected");
             if (long === undefined)
                 long = 0;
             if (long > $util.recursionLimit)
@@ -51782,7 +51959,7 @@ export const home_lights = $root.home_lights = (() => {
             let message = new $root.home_lights.RxEnvelope();
             if (object.monotonicStampNs != null)
                 if ($util.Long)
-                    (message.monotonicStampNs = $util.Long.fromValue(object.monotonicStampNs)).unsigned = true;
+                    message.monotonicStampNs = $util.Long.fromValue(object.monotonicStampNs, true);
                 else if (typeof object.monotonicStampNs === "string")
                     message.monotonicStampNs = parseInt(object.monotonicStampNs, 10);
                 else if (typeof object.monotonicStampNs === "number")
@@ -51791,7 +51968,7 @@ export const home_lights = $root.home_lights = (() => {
                     message.monotonicStampNs = new $util.LongBits(object.monotonicStampNs.low >>> 0, object.monotonicStampNs.high >>> 0).toNumber(true);
             if (object.localStampNs != null)
                 if ($util.Long)
-                    (message.localStampNs = $util.Long.fromValue(object.localStampNs)).unsigned = true;
+                    message.localStampNs = $util.Long.fromValue(object.localStampNs, true);
                 else if (typeof object.localStampNs === "string")
                     message.localStampNs = parseInt(object.localStampNs, 10);
                 else if (typeof object.localStampNs === "number")
@@ -51800,7 +51977,7 @@ export const home_lights = $root.home_lights = (() => {
                     message.localStampNs = new $util.LongBits(object.localStampNs.low >>> 0, object.localStampNs.high >>> 0).toNumber(true);
             if (object.appStartId != null)
                 if ($util.Long)
-                    (message.appStartId = $util.Long.fromValue(object.appStartId)).unsigned = true;
+                    message.appStartId = $util.Long.fromValue(object.appStartId, true);
                 else if (typeof object.appStartId === "string")
                     message.appStartId = parseInt(object.appStartId, 10);
                 else if (typeof object.appStartId === "number")
@@ -51852,7 +52029,7 @@ export const home_lights = $root.home_lights = (() => {
                     throw TypeError(".home_lights.RxEnvelope.lamps: array expected");
                 message.lamps = [];
                 for (let i = 0; i < object.lamps.length; ++i) {
-                    if (typeof object.lamps[i] !== "object")
+                    if (!$util.isObject(object.lamps[i]))
                         throw TypeError(".home_lights.RxEnvelope.lamps: object expected");
                     message.lamps[i] = $root.home_lights.Lamp.fromObject(object.lamps[i], long + 1);
                 }
@@ -51862,13 +52039,13 @@ export const home_lights = $root.home_lights = (() => {
                     throw TypeError(".home_lights.RxEnvelope.presets: array expected");
                 message.presets = [];
                 for (let i = 0; i < object.presets.length; ++i) {
-                    if (typeof object.presets[i] !== "object")
+                    if (!$util.isObject(object.presets[i]))
                         throw TypeError(".home_lights.RxEnvelope.presets: object expected");
                     message.presets[i] = $root.home_lights.Preset.fromObject(object.presets[i], long + 1);
                 }
             }
             if (object.command != null) {
-                if (typeof object.command !== "object")
+                if (!$util.isObject(object.command))
                     throw TypeError(".home_lights.RxEnvelope.command: object expected");
                 message.command = $root.home_lights.TxEnvelope.fromObject(object.command, long + 1);
             }
@@ -51886,9 +52063,13 @@ export const home_lights = $root.home_lights = (() => {
          * @param {$protobuf.IConversionOptions} [options] Conversion options
          * @returns {Object.<string,*>} Plain object
          */
-        RxEnvelope.toObject = function toObject(message, options) {
+        RxEnvelope.toObject = function toObject(message, options, q) {
             if (!options)
                 options = {};
+            if (q === undefined)
+                q = 0;
+            if (q > $util.recursionLimit)
+                throw Error("max depth exceeded");
             let object = {};
             if (options.arrays || options.defaults) {
                 object.lamps = [];
@@ -51897,59 +52078,65 @@ export const home_lights = $root.home_lights = (() => {
             if (options.defaults) {
                 if ($util.Long) {
                     let long = new $util.Long(0, 0, true);
-                    object.monotonicStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                    object.monotonicStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : typeof BigInt !== "undefined" && options.longs === BigInt ? long.toBigInt() : long;
                 } else
-                    object.monotonicStampNs = options.longs === String ? "0" : 0;
+                    object.monotonicStampNs = options.longs === String ? "0" : typeof BigInt !== "undefined" && options.longs === BigInt ? BigInt("0") : 0;
                 if ($util.Long) {
                     let long = new $util.Long(0, 0, true);
-                    object.localStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                    object.localStampNs = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : typeof BigInt !== "undefined" && options.longs === BigInt ? long.toBigInt() : long;
                 } else
-                    object.localStampNs = options.longs === String ? "0" : 0;
+                    object.localStampNs = options.longs === String ? "0" : typeof BigInt !== "undefined" && options.longs === BigInt ? BigInt("0") : 0;
                 if ($util.Long) {
                     let long = new $util.Long(0, 0, true);
-                    object.appStartId = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                    object.appStartId = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : typeof BigInt !== "undefined" && options.longs === BigInt ? long.toBigInt() : long;
                 } else
-                    object.appStartId = options.longs === String ? "0" : 0;
+                    object.appStartId = options.longs === String ? "0" : typeof BigInt !== "undefined" && options.longs === BigInt ? BigInt("0") : 0;
                 object.signalType = options.enums === String ? "HOME_LIGHTS_SIGNAL_TYPE_UNSPECIFIED" : 0;
                 object.serviceUrl = "";
                 object.serviceOnline = false;
                 object.command = null;
                 object.error = "";
             }
-            if (message.monotonicStampNs != null && message.hasOwnProperty("monotonicStampNs"))
-                if (typeof message.monotonicStampNs === "number")
+            if (message.monotonicStampNs != null && Object.hasOwnProperty.call(message, "monotonicStampNs"))
+                if (typeof BigInt !== "undefined" && options.longs === BigInt)
+                    object.monotonicStampNs = typeof message.monotonicStampNs === "number" ? BigInt(message.monotonicStampNs) : $util.Long.fromBits(message.monotonicStampNs.low >>> 0, message.monotonicStampNs.high >>> 0, true).toBigInt();
+                else if (typeof message.monotonicStampNs === "number")
                     object.monotonicStampNs = options.longs === String ? String(message.monotonicStampNs) : message.monotonicStampNs;
                 else
                     object.monotonicStampNs = options.longs === String ? $util.Long.prototype.toString.call(message.monotonicStampNs) : options.longs === Number ? new $util.LongBits(message.monotonicStampNs.low >>> 0, message.monotonicStampNs.high >>> 0).toNumber(true) : message.monotonicStampNs;
-            if (message.localStampNs != null && message.hasOwnProperty("localStampNs"))
-                if (typeof message.localStampNs === "number")
+            if (message.localStampNs != null && Object.hasOwnProperty.call(message, "localStampNs"))
+                if (typeof BigInt !== "undefined" && options.longs === BigInt)
+                    object.localStampNs = typeof message.localStampNs === "number" ? BigInt(message.localStampNs) : $util.Long.fromBits(message.localStampNs.low >>> 0, message.localStampNs.high >>> 0, true).toBigInt();
+                else if (typeof message.localStampNs === "number")
                     object.localStampNs = options.longs === String ? String(message.localStampNs) : message.localStampNs;
                 else
                     object.localStampNs = options.longs === String ? $util.Long.prototype.toString.call(message.localStampNs) : options.longs === Number ? new $util.LongBits(message.localStampNs.low >>> 0, message.localStampNs.high >>> 0).toNumber(true) : message.localStampNs;
-            if (message.appStartId != null && message.hasOwnProperty("appStartId"))
-                if (typeof message.appStartId === "number")
+            if (message.appStartId != null && Object.hasOwnProperty.call(message, "appStartId"))
+                if (typeof BigInt !== "undefined" && options.longs === BigInt)
+                    object.appStartId = typeof message.appStartId === "number" ? BigInt(message.appStartId) : $util.Long.fromBits(message.appStartId.low >>> 0, message.appStartId.high >>> 0, true).toBigInt();
+                else if (typeof message.appStartId === "number")
                     object.appStartId = options.longs === String ? String(message.appStartId) : message.appStartId;
                 else
                     object.appStartId = options.longs === String ? $util.Long.prototype.toString.call(message.appStartId) : options.longs === Number ? new $util.LongBits(message.appStartId.low >>> 0, message.appStartId.high >>> 0).toNumber(true) : message.appStartId;
-            if (message.signalType != null && message.hasOwnProperty("signalType"))
+            if (message.signalType != null && Object.hasOwnProperty.call(message, "signalType"))
                 object.signalType = options.enums === String ? $root.home_lights.HomeLightsSignalType[message.signalType] === undefined ? message.signalType : $root.home_lights.HomeLightsSignalType[message.signalType] : message.signalType;
-            if (message.serviceUrl != null && message.hasOwnProperty("serviceUrl"))
+            if (message.serviceUrl != null && Object.hasOwnProperty.call(message, "serviceUrl"))
                 object.serviceUrl = message.serviceUrl;
-            if (message.serviceOnline != null && message.hasOwnProperty("serviceOnline"))
+            if (message.serviceOnline != null && Object.hasOwnProperty.call(message, "serviceOnline"))
                 object.serviceOnline = message.serviceOnline;
             if (message.lamps && message.lamps.length) {
                 object.lamps = [];
                 for (let j = 0; j < message.lamps.length; ++j)
-                    object.lamps[j] = $root.home_lights.Lamp.toObject(message.lamps[j], options);
+                    object.lamps[j] = $root.home_lights.Lamp.toObject(message.lamps[j], options, q + 1);
             }
             if (message.presets && message.presets.length) {
                 object.presets = [];
                 for (let j = 0; j < message.presets.length; ++j)
-                    object.presets[j] = $root.home_lights.Preset.toObject(message.presets[j], options);
+                    object.presets[j] = $root.home_lights.Preset.toObject(message.presets[j], options, q + 1);
             }
-            if (message.command != null && message.hasOwnProperty("command"))
-                object.command = $root.home_lights.TxEnvelope.toObject(message.command, options);
-            if (message.error != null && message.hasOwnProperty("error"))
+            if (message.command != null && Object.hasOwnProperty.call(message, "command"))
+                object.command = $root.home_lights.TxEnvelope.toObject(message.command, options, q + 1);
+            if (message.error != null && Object.hasOwnProperty.call(message, "error"))
                 object.error = message.error;
             return object;
         };
