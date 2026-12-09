@@ -202,6 +202,16 @@ const SETTLED_MOVES: u32 = 1;
 /// this many steps or more per round, the stand-up goes on, up to this many rounds.
 const SHOULDER_CREEP: i64 = 60;
 const STAND_UP_ROUNDS_MAX: usize = 14;
+/// In a later `raise` of the same stand-up (follower), the first step goes as far as the sine
+/// of the joint's last fit puts the balance point (at least 5 deg), not the full 20 deg.
+///
+/// A reading just above the threshold made the joint take its full first step (233 steps),
+/// which overshot and unbalanced the other two joints: in later rounds on the real follower
+/// (23 runs, 2026-12-09) many moves were 230-255 steps. In the simulator (1000 runs) this
+/// took the follower's stand-up from a median of 69 s to 57 s (rest pose: 55 to 42 s) with
+/// no other change in the results. Turning motor 3/4 back with each shoulder step, so the
+/// part above keeps its direction, did not help there (median 68-72 s).
+const SIZED_FIRST_STEP: bool = true;
 /// Planned poses must keep this distance (m) from the table and from the arm itself.
 const PLAN_CLEARANCE: f64 = 0.012;
 /// Plumb line of the forearm (see `plumb_fit`): a sample counts while motor 4 moves at this
@@ -696,6 +706,9 @@ struct AnyPose<'a> {
     outward_is_friction: [bool; JOINTS],
     /// Moves the last `raise` made besides its wiggles (see `SETTLED_MOVES`).
     raise_moves: u32,
+    /// Gravity amplitude (load units) of the part above each joint, from the last sine fit of
+    /// this stand-up: sizes the first step of the next `raise` (see `SIZED_FIRST_STEP`).
+    known_amplitude: [f64; JOINTS],
 }
 
 /// Starts the calibration in the background (same contract as `elrobot::auto_calibrate`).
@@ -793,6 +806,7 @@ pub(super) async fn run_any_pose_calibration(
         last_wiggle: [None; JOINTS],
         outward_is_friction: [false; JOINTS],
         raise_moves: 0,
+        known_amplitude: [0.0; JOINTS],
     };
     let mut result = run.sequence().await;
     let offset_writes = run.offset_writes;
@@ -2077,6 +2091,11 @@ impl AnyPose<'_> {
             }
             // Sine fit: g(u) = A * sin((u_top - u) / TICKS_PER_RAD).
             let mut step = first_step;
+            if SIZED_FIRST_STEP && !self.leader && prev.is_none() && self.known_amplitude[j] > g.abs() {
+                // A reading just above the threshold means the balance point is close: go as
+                // far as the sine of the last fit puts it, not a full first step.
+                step = (g.abs() / self.known_amplitude[j]).asin();
+            }
             if let Some((u0, g0)) = prev {
                 let delta = (u - u0) as f64 / TICKS_PER_RAD;
                 if delta.abs() > deg(3.0) {
@@ -2084,6 +2103,7 @@ impl AnyPose<'_> {
                     let x0 = g0.atan2(a_cos);
                     let x1 = x0 - delta;
                     amplitude = (g0 * g0 + a_cos * a_cos).sqrt();
+                    self.known_amplitude[j] = amplitude;
                     step = if x1 * dir as f64 > 0.0 && x1.abs() < deg(100.0) { x1.abs() } else { deg(40.0) };
                 }
             }
@@ -2524,6 +2544,7 @@ impl AnyPose<'_> {
     /// the next round.
     async fn stand_up(&mut self) -> CalResult<()> {
         self.outward_is_friction = [false; JOINTS];
+        self.known_amplitude = [0.0; JOINTS];
         // (The rounds may raise the probe limit of the shoulder; the stops are searched with
         // the normal one.)
         let limit = self.limit[J2];
