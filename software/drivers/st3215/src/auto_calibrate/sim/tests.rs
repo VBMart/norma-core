@@ -1,4 +1,4 @@
-//! Tests that run the ElRobot calibrations in the simulator.
+//! Tests that run the ElRobot any-pose calibration in the simulator.
 //!
 //! Normal `cargo test` runs a few fixed trials (seconds). The Monte-Carlo run is ignored by
 //! default; start it with
@@ -14,12 +14,11 @@ const LEADER_7V_147: usize = 2;
 const LEADER_5V_191: usize = 3;
 const LEADER_5V_147: usize = 4;
 
-fn trial(seed: u64, profile: usize, start: Start, algo: Algo) -> Trial {
+fn trial(seed: u64, profile: usize, start: Start) -> Trial {
     Trial {
         seed,
         profile,
         start,
-        algo,
         model: SimModel::Simple,
         pessimistic_offset: false,
         stop_after_s: None,
@@ -110,7 +109,7 @@ fn sim_offset_register_shifts_the_displayed_position() {
 
 #[test]
 fn elrobot_sim_any_pose_follower_from_resting_pose() {
-    assert_pass(trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose));
+    assert_pass(trial(80_005, FOLLOWER, Start::RandomResting));
 }
 
 #[test]
@@ -118,35 +117,35 @@ fn elrobot_sim_any_pose_survives_a_failed_read_at_the_start() {
     // On a real follower (2026-12-07) the last read of motor 4 before the run had timed out,
     // so the driver showed it with an empty state; the run read Overload Torque from that
     // state and panicked, leaving motors 1-3 with raised protection and the status stuck.
-    let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+    let mut t = trial(80_005, FOLLOWER, Start::RandomResting);
     t.failed_read = Some(4);
     assert_pass(t);
 }
 
 #[test]
 fn elrobot_sim_any_pose_follower_from_another_resting_pose() {
-    assert_pass(trial(80_010, FOLLOWER, Start::RandomResting, Algo::AnyPose));
+    assert_pass(trial(80_010, FOLLOWER, Start::RandomResting));
 }
 
 #[test]
 fn elrobot_sim_any_pose_follower_from_folded_rest_pose() {
-    assert_pass(trial(70_000, FOLLOWER, Start::RestPose, Algo::AnyPose));
+    assert_pass(trial(70_000, FOLLOWER, Start::RestPose));
 }
 
 #[test]
 fn elrobot_sim_any_pose_leader_7v_191() {
-    assert_pass(trial(80_001, LEADER_7V_191, Start::RandomResting, Algo::AnyPose));
+    assert_pass(trial(80_001, LEADER_7V_191, Start::RandomResting));
 }
 
 #[test]
 fn elrobot_sim_any_pose_leader_7v_147() {
-    assert_pass(trial(80_002, LEADER_7V_147, Start::RandomResting, Algo::AnyPose));
+    assert_pass(trial(80_002, LEADER_7V_147, Start::RandomResting));
 }
 
 #[test]
 fn elrobot_sim_any_pose_follower_on_the_check_model() {
     // The same start as the first fixed trial, on the detailed check model (stage 2).
-    let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+    let mut t = trial(80_005, FOLLOWER, Start::RandomResting);
     t.model = SimModel::Check;
     assert_pass(t);
 }
@@ -157,7 +156,7 @@ fn elrobot_sim_any_pose_swinging_leader_does_not_fake_a_stop() {
     // took the turning point of a swing for the forward stop of motor 2 and saved a range
     // that was 59 and 79 steps short, without any error.
     for seed in [80_027, 80_207] {
-        let mut t = trial(seed, LEADER_7V_147, Start::RandomResting, Algo::AnyPose);
+        let mut t = trial(seed, LEADER_7V_147, Start::RandomResting);
         t.model = SimModel::Check;
         let o = run_trial(&t);
         assert!(!o.reasons.iter().any(|r| r.starts_with("wrong arc")), "seed {}: {:?}", seed, o.reasons);
@@ -173,7 +172,7 @@ fn elrobot_sim_any_pose_leader_shoulder_does_not_fall_while_standing_up() {
     // forward and the shoulder "gave way" at its torque limit. 80422: the forearm moved back
     // up after its first stop without the shoulder being re-balanced.
     for seed in [80_447, 80_422] {
-        let mut t = trial(seed, LEADER_7V_147, Start::RandomResting, Algo::AnyPose);
+        let mut t = trial(seed, LEADER_7V_147, Start::RandomResting);
         t.model = SimModel::Check;
         let o = run_trial(&t);
         assert!(!o.fell, "seed {}: {:?}", seed, o.reasons);
@@ -193,7 +192,7 @@ fn elrobot_sim_any_pose_leader_shoulder_is_not_dropped_when_lifted_off_the_table
     // through the forearm; motor 4 then lifted the forearm, the shoulder took the weight, and
     // at its torque limit it "gave way" as if it fought the table: the arm fell. The load had
     // the sign of the weight seen in an earlier wiggle, so it is now told from a fight.
-    let o = run_trial(&trial(80_437, LEADER_7V_147, Start::RandomResting, Algo::AnyPose));
+    let o = run_trial(&trial(80_437, LEADER_7V_147, Start::RandomResting));
     assert!(!o.fell, "{:?}", o.reasons);
     assert!(o.pass, "{:?}", o.reasons);
     assert!(o.max_error_ticks <= ARC_TOLERANCE_TICKS);
@@ -209,7 +208,7 @@ fn elrobot_sim_any_pose_leader_shoulder_is_not_dropped_when_lifted_off_the_table
 #[test]
 #[ignore]
 fn elrobot_sim_any_pose_leader_shoulder_known_fall_in_the_first_round() {
-    let mut t = trial(80_327, LEADER_7V_147, Start::RandomResting, Algo::AnyPose);
+    let mut t = trial(80_327, LEADER_7V_147, Start::RandomResting);
     t.model = SimModel::Check;
     let o = run_trial(&t);
     assert!(!o.reasons.iter().any(|r| r.starts_with("wrong arc")), "{:?}", o.reasons);
@@ -219,7 +218,7 @@ fn elrobot_sim_any_pose_leader_shoulder_known_fall_in_the_first_round() {
 #[test]
 fn elrobot_sim_check_model_is_deterministic() {
     // Same seed, same run: bus faults, spread and noise all come from the seed.
-    let mut t = trial(80_010, LEADER_7V_191, Start::RandomResting, Algo::AnyPose);
+    let mut t = trial(80_010, LEADER_7V_191, Start::RandomResting);
     t.model = SimModel::Check;
     t.stop_after_s = Some(25);
     let (a, b) = (run_trial(&t), run_trial(&t));
@@ -235,7 +234,7 @@ fn elrobot_sim_any_pose_5v_leaders_stop_before_moving() {
     // anything moves, with the clear "calibrate at 7 V" message, and nothing may fall.
     for profile in [LEADER_5V_191, LEADER_5V_147] {
         for (seed, start) in [(80_004, Start::RandomResting), (80_009, Start::RandomResting), (70_003, Start::RestPose)] {
-            let o = run_trial(&trial(seed, profile, start, Algo::AnyPose));
+            let o = run_trial(&trial(seed, profile, start));
             assert!(o.early_stop, "profile {}: {:?}", profile, o.reasons);
             assert!(!o.fell);
             assert!(o.time_s < 10.0, "profile {}: stopped after {} s", profile, o.time_s);
@@ -250,11 +249,11 @@ fn elrobot_sim_any_pose_stop_restores_protection_settings() {
     let overload = crate::protocol::EepromRegister::OverloadTorque.address() as usize;
     let seed = (80_100..80_200)
         .find(|&s| {
-            let w = build_world(&trial(s, LEADER_7V_191, Start::RandomResting, Algo::AnyPose));
+            let w = build_world(&trial(s, LEADER_7V_191, Start::RandomResting));
             w.servos.iter().all(|s| s.reg[overload] < 100)
         })
         .expect("a start with frozen servos");
-    let mut t = trial(seed, LEADER_7V_191, Start::RandomResting, Algo::AnyPose);
+    let mut t = trial(seed, LEADER_7V_191, Start::RandomResting);
     t.stop_after_s = Some(40);
     let o = run_trial(&t);
     assert!(o.reasons.iter().any(|r| r.contains("stopped")), "{:?}", o.reasons);
@@ -269,7 +268,7 @@ fn elrobot_sim_any_pose_runs_with_the_configured_gains() {
     let p_reg = crate::protocol::EepromRegister::PCoef.address() as usize;
     // A start whose motors still have the factory gains.
     let t = (1..50)
-        .map(|seed| trial(seed, 0, Start::RestPose, Algo::AnyPose))
+        .map(|seed| trial(seed, 0, Start::RestPose))
         .find(|t| build_world(t).servos.iter().all(|s| s.reg[p_reg] == 32))
         .expect("a start with factory gains");
     let out = assert_pass(t);
@@ -281,7 +280,7 @@ fn elrobot_sim_any_pose_estimates_the_shoulder_angle_from_the_plumb_line() {
     // The shoulder angle at the end of step 8 comes from the load of motor 4 while it moved
     // (`plumb_fit`), not from "the forearm stands upright after forearm-up".
     for (seed, profile) in [(80_005, FOLLOWER), (80_010, FOLLOWER), (80_001, LEADER_7V_191)] {
-        let o = assert_pass(trial(seed, profile, Start::RandomResting, Algo::AnyPose));
+        let o = assert_pass(trial(seed, profile, Start::RandomResting));
         assert!(o.estimate_fitted, "seed {}: no plumb-line fit", seed);
         let error = o.estimate_error_deg.expect("an estimate");
         assert!(error.abs() < 5.0, "seed {}: shoulder estimate off by {:.1} deg", seed, error);
@@ -297,7 +296,7 @@ fn elrobot_sim_any_pose_finds_the_back_stop_with_a_wrong_shoulder_estimate() {
     // must go on and find it. An estimate that is too high puts the stop well before the
     // expected place; that must not end as "too weak" either.
     for bias in [-24.0, -40.0, 24.0, 40.0] {
-        let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+        let mut t = trial(80_005, FOLLOWER, Start::RandomResting);
         t.estimate_bias_deg = bias;
         t.longer_range = Some((1, 50.0));
         let o = run_trial(&t);
@@ -305,7 +304,7 @@ fn elrobot_sim_any_pose_finds_the_back_stop_with_a_wrong_shoulder_estimate() {
         assert!(o.max_error_ticks <= ARC_TOLERANCE_TICKS);
     }
     // A leader too.
-    let mut t = trial(80_001, LEADER_7V_191, Start::RandomResting, Algo::AnyPose);
+    let mut t = trial(80_001, LEADER_7V_191, Start::RandomResting);
     t.estimate_bias_deg = -30.0;
     assert_pass(t);
 }
@@ -313,7 +312,7 @@ fn elrobot_sim_any_pose_finds_the_back_stop_with_a_wrong_shoulder_estimate() {
 #[test]
 fn elrobot_sim_any_pose_gives_up_when_the_back_stop_is_nowhere_near() {
     // Off by more than the whole search (50 deg): a clean error, nothing falls.
-    let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+    let mut t = trial(80_005, FOLLOWER, Start::RandomResting);
     t.estimate_bias_deg = -62.0;
     let o = run_trial(&t);
     assert!(!o.pass && !o.fell, "{:?}", o.reasons);
@@ -328,14 +327,14 @@ fn elrobot_sim_any_pose_sends_a_lost_offset_write_again() {
     use crate::auto_calibrate::elrobot_any_pose::test_probe::LOSE_OFFSET_WRITES;
     for lost in [1, 2] {
         LOSE_OFFSET_WRITES.set(lost);
-        let o = run_trial(&trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose));
+        let o = run_trial(&trial(80_005, FOLLOWER, Start::RandomResting));
         assert_eq!(LOSE_OFFSET_WRITES.get(), 0, "the run made no offset write");
         assert!(o.pass, "{} lost: {:?} {:?}", lost, o.reasons, o.error);
     }
     // Lost every time: a clean error, nothing falls, no motor is left running to a goal in
     // the wrong frame.
     LOSE_OFFSET_WRITES.set(3);
-    let o = run_trial(&trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose));
+    let o = run_trial(&trial(80_005, FOLLOWER, Start::RandomResting));
     LOSE_OFFSET_WRITES.set(0);
     assert!(!o.pass && !o.fell, "{:?}", o.reasons);
     assert!(o.error.as_deref().is_some_and(|e| e.contains("offset write was not accepted")), "{:?}", o.error);
@@ -346,7 +345,7 @@ fn elrobot_sim_any_pose_accepts_ranges_like_the_real_follower() {
     // Ranges of a real follower (median of 10 runs, 2026-12-07) are a little longer than the
     // URDF spans: motor 2 +50 steps, motor 4 +42. Both are inside the tolerance.
     for longer in [(1, 50.0), (3, 42.0)] {
-        let mut t = trial(80_010, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+        let mut t = trial(80_010, FOLLOWER, Start::RandomResting);
         t.longer_range = Some(longer);
         assert_pass(t);
     }
@@ -360,7 +359,7 @@ fn elrobot_sim_any_pose_reports_a_stop_past_the_expected_place_as_a_longer_range
     // it stalls 89 steps before its stop". A stop past the expected place is a longer
     // range, and must be reported as that, without pushing harder.
     for (motor, steps) in [(3, 120.0), (1, 110.0)] {
-        let mut t = trial(80_005, FOLLOWER, Start::RandomResting, Algo::AnyPose);
+        let mut t = trial(80_005, FOLLOWER, Start::RandomResting);
         t.longer_range = Some((motor, steps));
         let o = run_trial(&t);
         let error = o.error.clone().unwrap_or_default();
@@ -386,7 +385,7 @@ fn elrobot_sim_any_pose_reports_a_stop_past_the_expected_place_as_a_longer_range
 #[test]
 fn elrobot_sim_any_pose_stands_up_from_lying_flat() {
     for (seed, friction) in [(1, 1.0), (2, 1.0), (3, 1.7), (5, 1.7)] {
-        let mut t = trial(seed, FOLLOWER, Start::LyingFlat, Algo::AnyPose);
+        let mut t = trial(seed, FOLLOWER, Start::LyingFlat);
         t.real_servos = true;
         t.shoulder_strength = 0.55;
         t.friction_factor = friction;
@@ -399,7 +398,7 @@ fn elrobot_sim_any_pose_stands_up_from_lying_flat() {
         assert!(!o.stayed_down(), "seed {}: wrist {:.3} m above the table after the stand-up", seed, stood.wrist_height);
     }
     // The same on the model as it was (stiff servos, strong shoulder).
-    let o = assert_pass(trial(1, FOLLOWER, Start::LyingFlat, Algo::AnyPose));
+    let o = assert_pass(trial(1, FOLLOWER, Start::LyingFlat));
     assert!(!o.stayed_down());
 }
 
@@ -410,7 +409,7 @@ fn elrobot_sim_any_pose_stand_up_is_never_called_done_lying_down() {
     let trials: Vec<Trial> = (1..=8)
         .flat_map(|seed| {
             [1.0, 1.7, 2.5].map(|friction| {
-                let mut t = trial(seed, FOLLOWER, Start::LyingFlat, Algo::AnyPose);
+                let mut t = trial(seed, FOLLOWER, Start::LyingFlat);
                 t.real_servos = true;
                 t.shoulder_strength = 0.55;
                 t.friction_factor = friction;
@@ -424,29 +423,18 @@ fn elrobot_sim_any_pose_stand_up_is_never_called_done_lying_down() {
     }
 }
 
-#[test]
-fn elrobot_sim_old_script_runs_in_the_simulator() {
-    // The old fixed script from its own folded pose: it must run to the end and send arcs.
-    // (How good its result is, is reported by the Monte-Carlo run, not asserted here.)
-    let o = run_trial(&trial(50_000, FOLLOWER, Start::RestPose, Algo::Old));
-    assert!(o.time_s > 60.0);
-    let broken = |r: &String| r.starts_with("error") || r == "timeout" || r == "no freeze command";
-    assert!(!o.reasons.iter().any(broken), "{:?}", o.reasons);
-}
-
 // ───────────── debugging and Monte Carlo ─────────────
 
 /// One trial chosen by environment variables, for debugging:
-/// `SIM_SEED`, `SIM_PROFILE` (0..4), `SIM_START` (0 folded rest pose, 1 random resting), `SIM_ALGO` (0 old,
-/// 1 new), `SIM_PESSIMISTIC=1`, `SIM_STOP=<seconds>` (press Stop then), `SIM_MODEL=1` (check model), plus `SIM_LOG`,
+/// `SIM_SEED`, `SIM_PROFILE` (0..4), `SIM_START` (0 folded rest pose, 1 random resting, 2 lying
+/// flat), `SIM_PESSIMISTIC=1`, `SIM_STOP=<seconds>` (press Stop then), `SIM_MODEL=1` (check model), plus `SIM_LOG`,
 /// `SIM_VERBOSE`, `SIM_TRACE=<seconds>`.
 #[test]
 #[ignore]
 fn elrobot_sim_single() {
     init_log();
     let start = [Start::RestPose, Start::RandomResting, Start::LyingFlat][env_num("SIM_START", 1).min(2) as usize];
-    let algo = if env_num("SIM_ALGO", 1) == 0 { Algo::Old } else { Algo::AnyPose };
-    let mut t = trial(env_num("SIM_SEED", 1), env_num("SIM_PROFILE", 0) as usize, start, algo);
+    let mut t = trial(env_num("SIM_SEED", 1), env_num("SIM_PROFILE", 0) as usize, start);
     t.pessimistic_offset = env_num("SIM_PESSIMISTIC", 0) == 1;
     t.stop_after_s = std::env::var("SIM_STOP").ok().and_then(|v| v.parse().ok());
     if env_num("SIM_MODEL", 0) == 1 {
@@ -503,7 +491,7 @@ fn elrobot_sim_record() {
     let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let list = |v: &[String]| format!("[{}]", v.join(","));
     for (seed, start) in runs {
-        let t = trial(seed, FOLLOWER, start, Algo::AnyPose);
+        let t = trial(seed, FOLLOWER, start);
         let (o, rec, arcs) = record_trial(&t, 0.1);
         let fr = &rec.frames;
         let num = |x: f64| {
@@ -572,7 +560,7 @@ fn elrobot_sim_lying_flat_grid() {
             for friction in [1.0, 1.7, 2.5] {
                 let trials: Vec<Trial> = (1..=seeds)
                     .map(|seed| {
-                        let mut t = trial(seed, profile, Start::LyingFlat, Algo::AnyPose);
+                        let mut t = trial(seed, profile, Start::LyingFlat);
                         t.real_servos = real;
                         t.shoulder_strength = if real { 0.55 } else { 1.0 };
                         t.friction_factor = friction;
@@ -605,11 +593,11 @@ fn elrobot_sim_lying_flat_grid() {
     }
 }
 
-fn random_trials(algo: Algo, count: usize, seed0: u64) -> Vec<Trial> {
+fn random_trials(count: usize, seed0: u64) -> Vec<Trial> {
     (0..count)
         .map(|i| {
             let start = Start::RandomResting;
-            trial(seed0 + i as u64, i % 5, start, algo)
+            trial(seed0 + i as u64, i % 5, start)
         })
         .collect()
 }
@@ -618,42 +606,34 @@ fn random_trials(algo: Algo, count: usize, seed0: u64) -> Vec<Trial> {
 /// random resting poses, the five supply profiles in turn.
 fn any_pose_trials(count: usize) -> Vec<Trial> {
     let mut trials: Vec<Trial> =
-        (0..count / 10).map(|i| trial(70_000 + i as u64, i % 5, Start::RestPose, Algo::AnyPose)).collect();
-    trials.extend(random_trials(Algo::AnyPose, count - trials.len(), 80_000));
+        (0..count / 10).map(|i| trial(70_000 + i as u64, i % 5, Start::RestPose)).collect();
+    trials.extend(random_trials(count - trials.len(), 80_000));
     trials
 }
 
 /// The Monte-Carlo run. Not part of the normal test run:
 /// `cargo test -p st3215 --release elrobot_sim_monte_carlo -- --ignored --nocapture`
-/// `SIM_TRIALS` (default 1000) and `SIM_OLD_TRIALS` (default 150) change the sizes,
+/// `SIM_TRIALS` (default 1000) changes the size,
 /// `SIM_LIST_FAILS=1` lists every failed trial with its seed.
 #[test]
 #[ignore]
 fn elrobot_sim_monte_carlo() {
     init_log();
     let n_new = env_num("SIM_TRIALS", 1000) as usize;
-    let n_old = env_num("SIM_OLD_TRIALS", 150) as usize;
-
-    // Old script: from its own rest pose on every supply, and from random poses.
-    let mut old: Vec<Trial> =
-        (0..n_old / 3).map(|i| trial(50_000 + i as u64, i % 5, Start::RestPose, Algo::Old)).collect();
-    old.extend(random_trials(Algo::Old, n_old - old.len(), 60_000));
-    let old_out = run_trials(&old);
-    println!("{}", report("OLD fixed script (elrobot.rs)", &old, &old_out));
 
     let new = any_pose_trials(n_new);
     let new_out = run_trials(&new);
-    println!("{}", report("NEW any-pose algorithm (elrobot_any_pose.rs)", &new, &new_out));
+    println!("{}", report("Any-pose calibration (elrobot_any_pose.rs)", &new, &new_out));
 
     // Same algorithm against the pessimistic servo model for Offset writes.
-    let mut hard = random_trials(Algo::AnyPose, n_new / 10, 90_000);
+    let mut hard = random_trials(n_new / 10, 90_000);
     for t in &mut hard {
         t.pessimistic_offset = true;
     }
     let hard_out = run_trials(&hard);
     println!(
         "{}",
-        report("NEW, servo model that keeps its set-point number across an Offset write", &hard, &hard_out)
+        report("Any-pose, servo model that keeps its set-point number across an Offset write", &hard, &hard_out)
     );
 
     if std::env::var("SIM_LIST_FAILS").is_ok() {

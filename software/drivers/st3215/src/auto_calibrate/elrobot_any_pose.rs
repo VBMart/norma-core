@@ -83,8 +83,6 @@
 //! writes the standard values back at the end. A failed or stopped run writes the
 //! old values back too, except on a motor that still holds the arm (the normal
 //! 25 % would let it sink); the error message names those motors.
-//!
-//! The algorithm is picked with `ST3215_ELROBOT_CALIBRATION=any-pose` (see `mod.rs`).
 
 use super::bus::CalibrationBus;
 use super::calibrator::ST3215Calibrator;
@@ -711,7 +709,7 @@ struct AnyPose<'a> {
     known_amplitude: [f64; JOINTS],
 }
 
-/// Starts the calibration in the background (same contract as `elrobot::auto_calibrate`).
+/// Starts the calibration in the background and returns its stop flag.
 pub async fn auto_calibrate(
     target_bus_serial: String,
     comm: Arc<ST3215BusCommunicator>,
