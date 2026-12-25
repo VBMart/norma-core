@@ -144,6 +144,13 @@ const FRAME_MARGIN_LOADED: i64 = 150;
 /// hits something pushes with the torque limit only and stops pushing at once when told.
 const LOOKAHEAD: i64 = 100;
 const SWEEP_SPEED: u16 = 500;
+/// Load (0.1 % of duty) a real ST3215 gives per step of position error with P 16: 0.44 % on
+/// a follower (2026-12-08). With the goal `LOOKAHEAD` ahead, a blocked motor therefore pushes
+/// with about 40 %, whatever its torque limit: every motor of the leader 5AAF262215 stopped
+/// at 396 in run W05 (2026-12-25). A stop is judged against this push when the torque limit
+/// is higher and the motor stood still the whole `IDLE_TIMEOUT` (motor 4 with 980 was taken
+/// for "not pushing" at a real stop).
+const LOAD_PER_STEP_P16: f64 = 4.0;
 /// The pitch motors (2, 3, 4) of a leader sweep slower: speed = `SWEEP_SPEED` *
 /// sqrt(measured stall torque / this), at least `MIN_PITCH_SPEED_FACTOR`. A weaker motor has
 /// less torque to stop the moving arm, and the energy to stop grows with the square of the
@@ -1612,6 +1619,17 @@ impl AnyPose<'_> {
             let covered = now - started > SWEEP_GRACE && now - history[0].0 >= STALL_WINDOW;
             let (contact, push) = judge_window(&history, self.j[j].limit_written.unwrap_or(1000) as f64);
             let contact = if covered { contact } else { Contact::Moving };
+            // Pushing with at least half of what the servo gives for a full lookahead, and
+            // either still for the whole `IDLE_TIMEOUT` or held far short of the end goal: blocked,
+            // a stop (see `LOAD_PER_STEP_P16`). Not a droop: that rests a few steps short.
+            let reach = LOAD_PER_STEP_P16 * ELROBOT_PID.p as f64 / 16.0 * LOOKAHEAD as f64;
+            let idle_long = idle_since.is_some_and(|t| now - t > IDLE_TIMEOUT);
+            let held_short = carrot == end && (end - p) * dir >= LOOKAHEAD / 2;
+            let contact = if contact == Contact::Idle && (idle_long || held_short) && push >= STALL_PUSH * reach {
+                Contact::Stop
+            } else {
+                contact
+            };
             if contact == Contact::Idle && carrot == end {
                 // The goal is the end of the travel and the motor rests a few steps short of
                 // it without much effort (P-controller droop under load): arrived, no stop.
