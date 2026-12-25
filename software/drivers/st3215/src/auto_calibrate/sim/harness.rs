@@ -86,6 +86,9 @@ pub struct Trial {
     /// lift the stretched arm with the probe limit (38 %), only the folded one. 0.55 gives
     /// that in the simulator (and is too weak for other poses: use it for that case only).
     pub shoulder_strength: f64,
+    /// This servo (index) gives no torque and draws no current for a duty of this sign
+    /// (real leader, 2026-12-25: motor 4 never pushed towards larger positions).
+    pub no_drive: Option<(usize, f64)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -185,6 +188,7 @@ pub fn build_world(trial: &Trial) -> World {
         }
         world.strength[1] = trial.shoulder_strength;
     }
+    world.no_drive = trial.no_drive;
     for f in world.friction.iter_mut() {
         *f *= trial.friction_factor;
     }

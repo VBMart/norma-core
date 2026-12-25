@@ -29,6 +29,7 @@ fn trial(seed: u64, profile: usize, start: Start, algo: Algo) -> Trial {
         friction_factor: env_num("SIM_FRICTION_PCT", 100) as f64 / 100.0,
         real_servos: env_num("SIM_REAL_SERVOS", 0) == 1,
         shoulder_strength: env_num("SIM_SHOULDER_PCT", 100) as f64 / 100.0,
+        no_drive: None,
     }
 }
 
@@ -239,6 +240,33 @@ fn elrobot_sim_any_pose_5v_leaders_stop_before_moving() {
             assert!(o.early_stop, "profile {}: {:?}", profile, o.reasons);
             assert!(!o.fell);
             assert!(o.time_s < 10.0, "profile {}: stopped after {} s", profile, o.time_s);
+        }
+    }
+}
+
+#[test]
+fn elrobot_sim_any_pose_names_a_servo_that_does_not_push_one_way() {
+    // Real leader, 2026-12-25: motor 4 showed full duty towards larger positions with no
+    // motor current and no motion, from the first push on. The run pressed the other way for
+    // three minutes and ended with "cannot lift the arm off its support". It must end soon
+    // and name the servo and the direction.
+    for (profile, seed, start) in [
+        (LEADER_7V_191, 80_001, Start::RandomResting),
+        (LEADER_7V_147, 80_002, Start::RandomResting),
+        (LEADER_7V_191, 70_003, Start::RestPose),
+    ] {
+        for (motor, sign, word) in [(3, 1.0, "larger"), (3, -1.0, "smaller"), (2, 1.0, "larger")] {
+            let mut t = trial(seed, profile, start, Algo::AnyPose);
+            t.no_drive = Some((motor, sign));
+            let o = run_trial(&t);
+            let error = o.error.clone().unwrap_or_default();
+            let wanted = format!("Motor {}: the servo does not push towards {} positions", motor + 1, word);
+            assert!(error.contains(&wanted), "profile {} seed {}: {:?} / {:?}", profile, seed, o.error, o.reasons);
+            // The clean-up still runs: the push is ended and no protection setting stays raised
+            // on a motor that holds nothing (real run W03: motor 4 was left at full duty).
+            assert!(o.raised_without_load.is_empty(), "left raised: {:?}", o.raised_without_load);
+            assert!(!o.raised_after_fail.contains(&(motor as u8 + 1)), "left pushing: {:?}", o.raised_after_fail);
+            assert!(o.time_s < 90.0, "took {} s", o.time_s);
         }
     }
 }

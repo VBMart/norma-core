@@ -180,6 +180,24 @@ const SHOULDER_CARRIES: f64 = 0.35;
 const SHOULDER_UPHILL: f64 = 0.15;
 /// Weight of a new sample in the smoothed load (one sample per 25-30 ms).
 const LOAD_SMOOTHING: f64 = 0.15;
+
+/// A servo that does not push one way: it reports a large duty (present load) towards its goal,
+/// stands still, and its motor draws no more than the idle current. A motor that stands still
+/// against anything real (a stop, the table, the weight of the arm) draws current in
+/// proportion to its duty: the leader's motor 4 pressed into its stop at 98 % duty drew
+/// 400-460 units at 6.6 V, and 33-40 units with no drive at all. Seen on a real leader
+/// (2026-12-25, bus 5AAF262215): motor 4 never pushed towards larger positions; the run took
+/// that for a blocked joint ("cannot lift the arm off its support") after three minutes of
+/// pressing the other way, which heated the servo to 72 C.
+/// Duty (0.1 %) from which the test applies. Above every follower torque limit, so a
+/// follower run is not touched by it.
+const NO_DRIVE_DUTY: i64 = 500;
+/// Present current (register units, 6.5 mA) below which the motor is not driven at that duty.
+const NO_DRIVE_CURRENT: i64 = 60;
+/// The joint counts as standing still while it stays within this many steps.
+const NO_DRIVE_STILL: i64 = 3;
+/// For this long (ns) without a break.
+const NO_DRIVE_TIME_NS: u64 = 600_000_000;
 /// A leader shoulder that pushes with its whole torque limit and is moved back this many
 /// steps is losing against the weight of the arm (see `nudge_inner`).
 const SHOULDER_PUSHED_BACK: i64 = 10;
@@ -346,6 +364,13 @@ struct Joint {
     goal: i64,
     voltage: f64,
     error: bool,
+    /// Present current (register units of 6.5 mA).
+    current: i64,
+    /// Start of a stretch of "large duty, standing still, no motor current" (see
+    /// NO_DRIVE_DUTY): stamp, position, direction of the duty.
+    no_drive_since: Option<(u64, i64, i64)>,
+    /// Direction in which the servo was seen not to push at all.
+    no_drive: Option<i64>,
     /// Measured hard stops.
     u_min: Option<i64>,
     u_max: Option<i64>,
@@ -893,6 +918,20 @@ impl AnyPose<'_> {
             j.goal = crate::protocol::get_motor_goal_position(s) as i64;
             j.voltage = s[RamRegister::PresentVoltage.address() as usize] as f64 / 10.0;
             j.error = m.error.is_some();
+            j.current = (rd16(RamRegister::PresentCurrent.address()) & 0x7FFF) as i64;
+            let dir = j.load.signum();
+            if j.torque_on && j.load.abs() >= NO_DRIVE_DUTY && j.current < NO_DRIVE_CURRENT {
+                match j.no_drive_since {
+                    Some((since, u0, d)) if d == dir && (j.u - u0).abs() <= NO_DRIVE_STILL => {
+                        if m.monotonic_stamp_ns.saturating_sub(since) >= NO_DRIVE_TIME_NS {
+                            j.no_drive = Some(dir);
+                        }
+                    }
+                    _ => j.no_drive_since = Some((m.monotonic_stamp_ns, j.u, dir)),
+                }
+            } else {
+                j.no_drive_since = None;
+            }
             j.stamp = m.monotonic_stamp_ns;
             j.seen = true;
             new_sample_of_4 |= i == J4;
@@ -921,6 +960,20 @@ impl AnyPose<'_> {
             }
             if Instant::now() > deadline {
                 return Err("Motor state is not updating".into());
+            }
+        }
+        for i in 0..JOINTS {
+            // (Reported once: the clean-up after the failure reads the motors again, to stop
+            // the push and put the protection settings back.)
+            if let Some(dir) = self.j[i].no_drive.take() {
+                self.j[i].no_drive_since = None;
+                return Err(format!(
+                    "Motor {}: the servo does not push towards {} positions (large duty, no motor current, no motion); \
+                     this is a fault of the servo, not of the pose: check or replace it",
+                    i + 1,
+                    if dir > 0 { "larger" } else { "smaller" }
+                )
+                .into());
             }
         }
         for &i in joints {

@@ -303,6 +303,9 @@ pub struct World {
     pub(super) full_duty_error: f64,
     /// Stall torque of every motor as a fraction of the profile's.
     pub(super) strength: [f64; JOINTS],
+    /// A servo (index) whose motor gets no drive for a duty of this sign (a dead half of its
+    /// bridge): the duty register shows the command, the motor gives no torque and no current.
+    pub no_drive: Option<(usize, f64)>,
     /// Largest contact force (N) of the last physics step.
     pub(super) last_contact: f64,
     /// Contact force (N) of the resting arm before the run started.
@@ -337,6 +340,7 @@ impl World {
             friction,
             full_duty_error: FULL_DUTY_ERROR_AT_P16,
             strength: [1.0; JOINTS],
+            no_drive: None,
             last_contact: 0.0,
             rest_contact: 0.0,
             detailed: false,
@@ -604,7 +608,10 @@ impl World {
                 error = 0.0;
             }
             s.duty = (kp * error).clamp(-lim, lim);
-            let enc_torque = stall_torque * (s.duty - enc_speed / no_load_speed);
+            let mut enc_torque = stall_torque * (s.duty - enc_speed / no_load_speed);
+            if matches!(self.no_drive, Some((dead, sign)) if dead == i && s.duty * sign > 0.0) {
+                enc_torque = 0.0;
+            }
             motor = jd.enc_dir * enc_torque;
             s.current_a = (enc_torque.abs() / stall_torque) * profile.stall_current;
 
