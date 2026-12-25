@@ -182,7 +182,10 @@ impl ArmModel {
         };
         let (j7_lower, j7_upper) = match variant {
             ArmVariant::Follower => (-3.2014, 2.7336),
-            ArmVariant::Leader => (-3.08669, 2.05521),
+            // The real leader's wrist roll turns 4039 steps (355 deg) between hard stops
+            // (2026-12-25). Upper limit as before; the travel added lies past the lower stop
+            // (see the comment in elrobot_leader.urdf).
+            ArmVariant::Leader => (-4.1406, 2.05521),
         };
         let j8 = match variant {
             ArmVariant::Follower => j(
